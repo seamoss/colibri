@@ -499,6 +499,94 @@ def bytes_present(model_dir, files, extra_dirs=()):
     return total
 
 
+# ---------------------------------------------------------------- the Hugging Face cache
+
+# A model already fetched by huggingface_hub (transformers, the hf CLI, llama.cpp's -hf) sits in
+# its cache as content-addressed blobs: models--<org>--<name>/blobs/<sha256> for an LFS file,
+# blobs/<git blob id> for a small one. A download takes a whole, matching blob from there
+# instead of the network (COLI_HF_CACHE=0 turns this off). Large files are hard-linked (no
+# second copy on the disk) and small ones copied, so a file something rewrites in place (a
+# config, the engine's .coli_* state) never changes the cache's.
+LINK_MIN = 64 << 20
+
+
+def hf_cache_dirs():
+    """The hub caches to look in: HF_HUB_CACHE, else HF_HOME/hub, else ~/.cache/huggingface/hub;
+    none when COLI_HF_CACHE=0."""
+    if os.environ.get("COLI_HF_CACHE", "").strip().lower() in ("0", "no", "off", "false"):
+        return []
+    root = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
+    if not root:
+        home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+        root = os.path.join(home, "hub")
+    return [root] if os.path.isdir(root) else []
+
+
+def hf_cache_repos(roots):
+    """Every model folder (models--*) in the caches. Any repository's: a blob is named by its
+    content, so a model renamed upstream, or the same file in another repository, matches too."""
+    found = []
+    for root in roots:
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        found += [os.path.join(root, n) for n in names if n.startswith("models--")]
+    return found
+
+
+def hf_cache_find(spec, repos):
+    """A whole blob in the cache with spec's content, or None. Only the name and the size
+    are looked at here; the caller checks the hash before it uses the file."""
+    key = (spec.get("sha256") or spec.get("git_oid") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", key):
+        return None
+    size = int(spec["size"])
+    for repo in repos:
+        blob = os.path.join(repo, "blobs", key)
+        try:
+            if os.path.isfile(blob) and os.path.getsize(blob) == size:
+                return blob
+        except OSError:
+            continue
+    return None
+
+
+def place_from_cache(blob, dest, spec, progress=None):
+    """spec's file at dest from a cache blob: hard-linked when it is large and on the same
+    disk, otherwise copied (through dest.part, so a copy cut short is never a whole file).
+    False, and dest untouched, when the blob's hash is not spec's."""
+    blob = os.path.realpath(blob)   # newer huggingface_hub keeps a blob as a link into a shared store
+    if not verify_file(blob, spec):
+        return False
+    size = int(spec["size"])
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    part = dest + ".part"
+    for stale in (dest, part):
+        if os.path.lexists(stale):
+            os.remove(stale)
+    if size >= LINK_MIN:
+        try:
+            os.link(blob, dest)
+            if progress:
+                progress(size, size, 0)
+            return True
+        except OSError:
+            pass   # another disk, or a filesystem without hard links: a copy
+    have = 0
+    with open(blob, "rb") as src, open(part, "wb") as out:
+        while True:
+            block = src.read(CHUNK * 8)
+            if not block:
+                break
+            out.write(block)
+            have += len(block)
+            if progress:
+                progress(have, size, 0)
+    os.replace(part, dest)
+    return True
+
+
 # COLI_HF_XET=1 (#3179): each file through huggingface_hub's own download (Xet where hf_xet is installed: about
 # 96 MB/s against 17 to 38 for the built-in one on the report's host), the same size and hash checks after it.
 # Off by default: the built-in downloader needs no package and resumes a .part file. A failure, a library that
@@ -576,6 +664,8 @@ def download_repo(repo, revision, model_dir, files, *, token=None, progress=None
     done_before = 0
     session_before = 0
     hub = None if curl else xet_hub(notify)   # COLI_HF_XET (#3179); Windows' curl.exe stays the WSL transport
+    cache_repos = hf_cache_repos(hf_cache_dirs())
+    reused = reused_bytes = 0
     for spec in files:
         dest = safe_join(model_dir, spec["path"])
         size = int(spec["size"])
@@ -611,6 +701,13 @@ def download_repo(repo, revision, model_dir, files, *, token=None, progress=None
             done_before += size
             on_bytes(size, size, 0)
             continue
+        blob = None if located or engine_state(spec) else hf_cache_find(spec, cache_repos)
+        if blob and place_from_cache(blob, dest, spec, progress=on_bytes):
+            reused += 1
+            reused_bytes += size
+            done_before += size
+            on_bytes(size, size, 0)
+            continue
         url = file_url(repo, revision, spec["path"], base)
         if hub is not None and not located:   # a whole file goes the built-in way: checked, not fetched again
             try:
@@ -635,6 +732,9 @@ def download_repo(repo, revision, model_dir, files, *, token=None, progress=None
         session_before += gained
         done_before += size
         on_bytes(size, size, gained)
+    if reused:
+        _say(notify, f"{reused} file{'s' if reused != 1 else ''} ({reused_bytes / 1e9:.2f} GB) "
+                     "taken from the Hugging Face cache instead of downloaded")
     manifest["complete"] = True
     manifest["completed"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     _write_manifest(model_dir, manifest)

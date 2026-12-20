@@ -117,6 +117,14 @@ needed, a `.part` file resumes) and takes over when the library is missing,
 fails on a file, or is `huggingface_hub` 2.5.0, which broke downloads on the
 reporter's host. Not used with `--via-windows`.
 
+A file already in the Hugging Face cache (`HF_HUB_CACHE`, else `HF_HOME/hub`,
+else `~/.cache/huggingface/hub`: what `transformers`, the `hf` CLI and
+llama.cpp's `-hf` download into) is not downloaded again. The setup finds it by
+its content hash, in any repository's folder there, checks the hash, and
+hard-links it into the model folder when it is 64 MiB or more and on the same
+disk (no second copy), or copies it otherwise. The log says how much came from
+the cache. `COLI_HF_CACHE=0` turns this off.
+
 **`convert`**
 
 | Flag | Default | Meaning |
