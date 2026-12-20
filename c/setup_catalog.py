@@ -47,6 +47,9 @@ class CatalogModel:
     rank: int                   # higher = more capable
     size_class: str             # "small": fits in RAM on a normal PC; "large": streams from the SSD
     summary: str
+    # The commit the files and their hashes come from (tests require 40 hex digits). To move
+    # an entry to a newer upload: setup_download.resolve_revision(repo), check the file list
+    # and sizes at that commit, and update disk_gb and the geometry if they changed.
     revision: str = "main"
     include: tuple = ()
     exclude: tuple = ()
@@ -83,7 +86,7 @@ class CatalogModel:
 CATALOG = (
     CatalogModel(
         id="qwen36-35b", family="qwen36", name="Qwen3.6-35B-A3B",
-        repo="Kreuzzelg/qwen36-35b-a3b-colibri-i4-gs64", disk_gb=23.1,
+        repo="Kreuzzelg/qwen36-35b-a3b-colibri-i4-gs64", revision="c619aa594ad1e70af82168fb6b4878427896e21c", disk_gb=23.1,
         # docs/qwen36.md: peak RSS 17 GB with every expert cached (cap 256);
         # the minimum follows the same engine's measured 6.5 GB at 32 experts/layer.
         ram_min_gb=10, ram_good_gb=20, dense_gb=3.5, rank=30, size_class="small",
@@ -92,7 +95,7 @@ CATALOG = (
         resident_gb=2.96, experts_gb=18.12, dense_read_gb=1.94, active_gb=2.51, layers=40),
     CatalogModel(
         id="qwen3-coder", family="qwen36", name="Qwen3-Coder-30B-A3B UD-Q4_K_XL",
-        repo="unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+        repo="unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", revision="b17cb02dd882d5b6ab62fc777ad2995f19668350",
         include=("Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf",), disk_gb=17.67,
         # docs/qwen36.md#qwen3-coder-30b-a3b: 48 layers, 128 experts, 8 a token; the dense part 1.0 GB. Every expert
         # on a 24 GB card: 111-117 tok/s with CUDA, 106-107 with Vulkan (RTX PRO 4000)
@@ -102,7 +105,7 @@ CATALOG = (
         resident_gb=1.02, experts_gb=16.63, dense_read_gb=0.85, active_gb=1.89, layers=48),
     CatalogModel(
         id="qwen3-coder-q3", family="qwen36", name="Qwen3-Coder-30B-A3B UD-Q3_K_XL",
-        repo="unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+        repo="unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", revision="b17cb02dd882d5b6ab62fc777ad2995f19668350",
         include=("Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf",), disk_gb=13.81,
         ram_min_gb=7, ram_good_gb=15, dense_gb=1.0, rank=18, size_class="small",
         summary="Qwen3-Coder with 3-bit experts, for 16 GB of RAM or a 16 GB card; unsloth's GGUF",
@@ -110,7 +113,7 @@ CATALOG = (
         resident_gb=1.02, experts_gb=12.78, dense_read_gb=0.85, active_gb=1.65, layers=48),
     CatalogModel(
         id="qwen3-coder-30b", family="qwen36", name="Qwen3-Coder-30B-A3B int4",
-        repo="Colibri-Engine/Qwen3-Coder-30B-A3B-colibri-int4", disk_gb=19.4,
+        repo="Colibri-Engine/Qwen3-Coder-30B-A3B-colibri-int4", revision="d839110a17d31b4e6fa9f3d973b751f779b6b9c6", disk_gb=19.4,
         # docs/qwen36.md: 6.5 GB resident at 32 experts/layer, 15.2 GB with all 128. The GGUF above (qwen3-coder) is
         # the setup's choice now; this id keeps the container for the folders that hold it
         ram_min_gb=8, ram_good_gb=18, dense_gb=3.6, rank=20, size_class="small",
@@ -119,7 +122,7 @@ CATALOG = (
         resident_gb=1.85, experts_gb=16.31, dense_read_gb=1.23, active_gb=2.25, layers=48, default_pick=False),
     CatalogModel(
         id="qwen38-27b", family="qwen36", name="Qwen3.8-27B UD-Q4_K_XL",
-        repo="unsloth/Qwen3.8-27B-GGUF",
+        repo="unsloth/Qwen3.8-27B-GGUF", revision="4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
         include=("Qwen3.8-27B-UD-Q4_K_XL.gguf",), disk_gb=17.66,
         # docs/qwen38.md: dense, 64 layers; its MTP head inside the file drafts by itself (Q36_MTP unset), about two
         # tokens a forward (1.6 to 3.6 measured); all of it read a token but the embedding and the head's layer
@@ -129,7 +132,7 @@ CATALOG = (
         resident_gb=17.66, experts_gb=0.0, dense_read_gb=16.6, active_gb=16.6, layers=64, tpf=2.0),
     CatalogModel(
         id="qwen38-27b-iq2", family="qwen36", name="Qwen3.8-27B UD-IQ2_XXS",
-        repo="unsloth/Qwen3.8-27B-GGUF",
+        repo="unsloth/Qwen3.8-27B-GGUF", revision="4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
         include=("Qwen3.8-27B-UD-IQ2_XXS.gguf", "MTP/mtp-Qwen3.8-27B-Q4_0.gguf"), disk_gb=8.58,
         # the 27B whole on an 8 to 12 GB card (18 tok/s with Vulkan at 8 GB, 43 to 72 with CUDA and the MTP head,
         # against 3.3 and 6 for UD-Q4_K_XL there); its MTP head the separate Q4_0 file
@@ -139,7 +142,7 @@ CATALOG = (
         resident_gb=8.58, experts_gb=0.0, dense_read_gb=6.88, active_gb=6.88, layers=64, tpf=2.0),
     CatalogModel(
         id="flint", family="qwen36", name="Flint UD-Q4_K_XL",
-        repo="unsloth/flint-GGUF",
+        repo="unsloth/flint-GGUF", revision="20468edfc38ab43d6914cc88b08cbecb05d0fc62",
         include=("flint-UD-Q4_K_XL.gguf",), disk_gb=25.05,
         # docs/qwen36.md#flint: 40B, 2.5B active (256 experts, 6 a token), 49 layers; the dense part 1.9 GB
         ram_min_gb=8, ram_good_gb=28, dense_gb=1.9, rank=29, size_class="small",
@@ -148,7 +151,7 @@ CATALOG = (
         resident_gb=1.9, experts_gb=23.15, dense_read_gb=1.6, active_gb=2.14, layers=49),
     CatalogModel(
         id="flint-q3", family="qwen36", name="Flint UD-Q3_K_XL",
-        repo="unsloth/flint-GGUF",
+        repo="unsloth/flint-GGUF", revision="20468edfc38ab43d6914cc88b08cbecb05d0fc62",
         include=("flint-UD-Q3_K_XL.gguf",), disk_gb=18.49,
         ram_min_gb=7, ram_good_gb=21, dense_gb=1.9, rank=27, size_class="small",
         summary="Flint with 3-bit experts, for 16 to 24 GB of RAM; unsloth's GGUF",
@@ -156,7 +159,7 @@ CATALOG = (
         resident_gb=1.95, experts_gb=16.54, dense_read_gb=1.62, active_gb=2.01, layers=49),
     CatalogModel(
         id="bonsai-27b", family="qwen36", name="Ternary-Bonsai-2.5-27B Q2_0",
-        repo="prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+        repo="prism-ml/Ternary-Bonsai-2.5-27B-GGUF", revision="28a7093cc25bc151cc2b284c5570f12ce343fdcf",
         include=("Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf",), disk_gb=7.91,
         # docs/gguf.md: every weight -1, 0 or +1 (7.9 GB with the MTP head), all of it read a token
         ram_min_gb=10, ram_good_gb=12, dense_gb=7.9, rank=35, size_class="small",
@@ -166,7 +169,7 @@ CATALOG = (
         resident_gb=7.91, experts_gb=0.0, dense_read_gb=7.55, active_gb=7.55, layers=64, backends=("cuda", "vulkan", "cpu")),
     CatalogModel(
         id="bonsai-9b", family="qwen36", name="Ternary-Bonsai-2-9B Q2_0",
-        repo="prism-ml/Ternary-Bonsai-2-9B-gguf",
+        repo="prism-ml/Ternary-Bonsai-2-9B-gguf", revision="82265ccc78ddaac4700286a35e9badcc32376dd9",
         include=("Ternary-Bonsai-2-9B-Q2_0.gguf",), disk_gb=2.56,
         ram_min_gb=4, ram_good_gb=6, dense_gb=2.6, rank=18, size_class="small",
         summary="Qwen3.8-9B in ternary weights (Prism ML, Apache 2.0), for 4 to 8 GB of RAM",
@@ -175,7 +178,7 @@ CATALOG = (
         resident_gb=2.56, experts_gb=0.0, dense_read_gb=2.27, active_gb=2.27, layers=32, backends=("cuda", "vulkan", "cpu"), default_pick=False),
     CatalogModel(
         id="bonsai-4b", family="qwen36", name="Ternary-Bonsai-2-4B Q2_0",
-        repo="prism-ml/Ternary-Bonsai-2-4B-gguf",
+        repo="prism-ml/Ternary-Bonsai-2-4B-gguf", revision="50ebba61be85e5be07e8083db468ace0fc1bac43",
         include=("Ternary-Bonsai-2-4B-Q2_0.gguf",), disk_gb=1.21,
         ram_min_gb=3, ram_good_gb=4, dense_gb=1.2, rank=12, size_class="small",
         summary="Qwen3.8-4B in ternary weights (Prism ML, Apache 2.0), for the smallest machines",
@@ -184,7 +187,7 @@ CATALOG = (
         resident_gb=1.21, experts_gb=0.0, dense_read_gb=1.21, active_gb=1.21, layers=32, backends=("cuda", "vulkan", "cpu"), default_pick=False),
     CatalogModel(
         id="inkling2-mini", family="inkling", name="Inkling-2-Mini UD-Q4_K_XL",
-        repo="unsloth/Inkling-2-Mini-GGUF",
+        repo="unsloth/Inkling-2-Mini-GGUF", revision="8078d149286eec7193795413b9e0643da6d11fa1",
         include=("Inkling-2-Mini-UD-Q4_K_XL.gguf", "mmproj-F16.gguf"), disk_gb=18.3,
         # docs/inkling.md: the dense part and the vision tower 2.5 GB, every expert 15.8 GB
         ram_min_gb=6, ram_good_gb=21, dense_gb=2.5, rank=30, size_class="small",
@@ -194,7 +197,7 @@ CATALOG = (
         resident_gb=2.46, experts_gb=15.8, dense_read_gb=1.33, active_gb=2.32, layers=48, cost="inkling2"),
     CatalogModel(
         id="inkling2-mini-iq2", family="inkling", name="Inkling-2-Mini UD-IQ2_XXS",
-        repo="unsloth/Inkling-2-Mini-GGUF",
+        repo="unsloth/Inkling-2-Mini-GGUF", revision="8078d149286eec7193795413b9e0643da6d11fa1",
         include=("Inkling-2-Mini-UD-IQ2_XXS.gguf", "mmproj-F16.gguf"), disk_gb=9.1,
         ram_min_gb=4, ram_good_gb=12, dense_gb=1.9, rank=25, size_class="small",
         summary="Inkling-2-Mini with 2-bit experts, for 8 to 16 GB of RAM; unsloth's GGUF",
@@ -203,14 +206,14 @@ CATALOG = (
         resident_gb=1.86, experts_gb=7.25, dense_read_gb=0.98, active_gb=1.43, layers=48, cost="inkling2"),
     CatalogModel(
         id="deepseek-v4-flash-reap", family="deepseek_v4", name="DeepSeek V4 Flash REAP 150B",
-        repo="puwaer/DeepSeek-V4-Flash-0731-reap-150b", disk_gb=84.7,
+        repo="puwaer/DeepSeek-V4-Flash-0731-reap-150b", revision="7c76db22034eb30ea6b22018da29b514fb5bb983", disk_gb=84.7,
         ram_min_gb=16, ram_good_gb=32, dense_gb=7.9, rank=40, size_class="large",
         summary="pruned DeepSeek V4 Flash (132 of 256 experts), official fp4/fp8 weights",
         doc="docs/deepseek-v4.md",
         resident_gb=7.74, experts_gb=75.88, dense_read_gb=7.74, active_gb=11.19, layers=43),
     CatalogModel(
         id="deepseek-v4-flash", family="deepseek_v4", name="DeepSeek V4 Flash",
-        repo="deepseek-ai/DeepSeek-V4-Flash-0731", disk_gb=166.9,
+        repo="deepseek-ai/DeepSeek-V4-Flash-0731", revision="7872f01b1d1fe23eabc4c98b48bffcef5a386062", disk_gb=166.9,
         ram_min_gb=16, ram_good_gb=32, dense_gb=7.9, rank=50, size_class="large",
         summary="284B, official checkpoint, no conversion",
         doc="docs/deepseek-v4.md",
@@ -224,7 +227,7 @@ CATALOG = (
         resident_gb=13.49, experts_gb=120.81, dense_read_gb=8.62, active_gb=10.98, layers=48),
     CatalogModel(
         id="qwen4-35b", family="qwen38", name="Qwen4-35B-A3B UD-Q4_K_XL",
-        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        repo="unsloth/Qwen4-35B-A3B-GGUF", revision="3260a77d6f04ad2a5b227b1915b6a1d148140fad",
         include=("UD-Q4_K_XL/*", "mmproj-F16.gguf"), disk_gb=37.14,
         # docs/qwen38.md#qwen4-35b-a3b: 40 layers, 256 experts, 8 a token; the experts 21.4 GB, the dense part
         # 2.4 GB and the MTP head 0.6; the second file is the 11.5 GB n-gram table, read a few rows a token
@@ -236,7 +239,7 @@ CATALOG = (
         default_pick=False),
     CatalogModel(
         id="qwen4-35b-iq3", family="qwen38", name="Qwen4-35B-A3B GSQ-RCO IQ3_XXS",
-        repo="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        repo="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", revision="38e9fe264223145a2c0b52e77d569da0a1161e9f",
         include=("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
                  "mmproj-Qwen4-35B-A3B-BF16.gguf"), disk_gb=38.21,
         # ISTA-DASLab's mixed-precision build (99.6% of the base model's task average on their card): the experts
@@ -249,7 +252,7 @@ CATALOG = (
         default_pick=False),
     CatalogModel(
         id="qwen38-flash-next-iq2xs", family="qwen38", name="Qwen3.8-Flash-Next UD-IQ2_XS",
-        repo="unsloth/Qwen3.8-Flash-Next-GGUF",
+        repo="unsloth/Qwen3.8-Flash-Next-GGUF", revision="f5d175de2cf7f720d45d6064019a81fcf056e986",
         include=("UD-IQ2_XS/*", "mtp-Qwen3.8-Flash-Next-Q8_0.gguf"), disk_gb=80.0,
         # the dense part and the MTP head 8.9 GB, the experts 42.3 GB; the 28.8 GB of n-gram
         # tables are read a few rows a token from the file
@@ -259,7 +262,7 @@ CATALOG = (
         resident_gb=8.88, experts_gb=42.28, dense_read_gb=4.4, active_gb=5.23, layers=48),
     CatalogModel(
         id="qwen38-flash-next-iq3", family="qwen38", name="Qwen3.8-Flash-Next UD-IQ3_XXS",
-        repo="unsloth/Qwen3.8-Flash-Next-GGUF",
+        repo="unsloth/Qwen3.8-Flash-Next-GGUF", revision="f5d175de2cf7f720d45d6064019a81fcf056e986",
         include=("UD-IQ3_XXS/*", "mtp-Qwen3.8-Flash-Next-Q8_0.gguf"), disk_gb=87.8,
         ram_min_gb=16, ram_good_gb=62, dense_gb=8.7, rank=47, size_class="large",
         summary="Qwen3.8-Flash-Next with 3-bit experts and its MTP head; unsloth's GGUF",
@@ -267,7 +270,7 @@ CATALOG = (
         resident_gb=8.66, experts_gb=50.29, dense_read_gb=4.0, active_gb=4.98, layers=48),
     CatalogModel(
         id="mimo-v2.6-flash", family="mimo", name="MiMo-V2.6 Flash",
-        repo="XiaomiMiMo/MiMo-V2.6-Flash-MOPD", disk_gb=171.8,
+        repo="XiaomiMiMo/MiMo-V2.6-Flash-MOPD", revision="a4e75e0c97f418be3bca40d6371c3a09638c0b94", disk_gb=171.8,
         # docs/mimo.md: 30.1 GB resident with 32 experts cached per layer, 49.8 GB with 64.
         ram_min_gb=32, ram_good_gb=52, dense_gb=24.0, rank=60, size_class="large",
         summary="309B with vision and tools, official checkpoint",
@@ -278,21 +281,21 @@ CATALOG = (
         resident_gb=10.82, experts_gb=160.86, dense_read_gb=8.11, active_gb=13.14, layers=48),
     CatalogModel(
         id="glm-5.2", family="glm", name="GLM-5.2",
-        repo="mastouri/GLM-5.2-colibri-int4-g64-with-int8-mtp", disk_gb=429.3,
+        repo="mastouri/GLM-5.2-colibri-int4-g64-with-int8-mtp", revision="6bbb01ed3e515a8730b694dfae73aadfd6774581", disk_gb=429.3,
         ram_min_gb=16, ram_good_gb=24, dense_gb=9.9, rank=80, size_class="large",
         summary="744B, the reference model; int4-gs64 with the int8 MTP head",
         doc="README.md#2-get-the-model",
         resident_gb=11.88, experts_gb=417.36, dense_read_gb=10.93, active_gb=23.97, layers=78),
     CatalogModel(
         id="glm-5.3", family="glm", name="GLM-5.3",
-        repo="Justvugg/GLM-5.3-colibri-int4-g64", disk_gb=419.3,
+        repo="Justvugg/GLM-5.3-colibri-int4-g64", revision="3930f4bb756e6586e6103d57b42c9b0a7bbf6f4c", disk_gb=419.3,
         ram_min_gb=16, ram_good_gb=24, dense_gb=9.9, rank=80, size_class="large",
         summary="744B, int4-gs64, no MTP head (no speculative decoding)",
         doc="README.md#2-get-the-model",
         resident_gb=11.6, experts_gb=407.69, dense_read_gb=10.64, active_gb=23.38, layers=78),
     CatalogModel(
         id="mimo-v2.6-pro", family="mimo", name="MiMo-V2.6 Pro",
-        repo="XiaomiMiMo/MiMo-V2.6-Pro-MOPD", disk_gb=563.6,
+        repo="XiaomiMiMo/MiMo-V2.6-Pro-MOPD", revision="e94b6b4e3b4fb80f7093c87a4c4e26b093dfc66a", disk_gb=563.6,
         ram_min_gb=54, ram_good_gb=64, dense_gb=32.4, rank=90, size_class="large",
         summary="1.02T with vision and tools, official checkpoint",
         exclude=("dflash/*", "audio_tokenizer/*", "model_mtp.safetensors"),
@@ -300,7 +303,7 @@ CATALOG = (
         resident_gb=32.16, experts_gb=531.35, dense_read_gb=28.81, active_gb=39.88, layers=70),
     CatalogModel(
         id="inkling", family="inkling", name="Inkling",
-        repo="nbeerbower/Inkling-colibri-int4", disk_gb=514.1,
+        repo="nbeerbower/Inkling-colibri-int4", revision="3981e658ed68ec681554d48a62f9a29dd9e61543", disk_gb=514.1,
         # README: ~120 GB of RAM as downloaded (bf16 dense, 49.4 GB resident);
         # the 25 GB path needs docs/inkling.md's dense conversion first.
         ram_min_gb=120, ram_good_gb=128, dense_gb=49.4, rank=90, size_class="large",
@@ -309,7 +312,7 @@ CATALOG = (
         resident_gb=49.36, experts_gb=464.66, dense_read_gb=36.37, active_gb=47.26, layers=66),
     CatalogModel(
         id="kimi-k3", family="kimi", name="Kimi K3",
-        repo="moonshotai/Kimi-K3", disk_gb=1561.0,
+        repo="moonshotai/Kimi-K3", revision="0352df43ab9ad7b90c37b473adbcdda2d4a7a66b", disk_gb=1561.0,
         ram_min_gb=32, ram_good_gb=64, dense_gb=20.0, rank=100, size_class="large",
         summary="2.8T, original checkpoint with native MXFP4 experts",
         # The repo ships tiktoken.model only; the engines read tokenizer.json.
@@ -318,7 +321,7 @@ CATALOG = (
         resident_gb=114.4, experts_gb=1446.46, dense_read_gb=111.16, active_gb=136.99, layers=93),
     CatalogModel(
         id="kimi-k3.1-pro", family="kimi", name="Kimi K3.1 Pro",
-        repo="moonshotai/Kimi-K3.1-Pro", disk_gb=1561.3,
+        repo="moonshotai/Kimi-K3.1-Pro", revision="c51ef0766d2cef8b78c972f97710245f9866c939", disk_gb=1561.3,
         # K3's weights plus the DSA indexer (120 BF16 tensors, 0.36 GB)
         ram_min_gb=32, ram_good_gb=64, dense_gb=20.2, rank=110, size_class="large",
         summary="2.8T, K3 with sparse attention past 2048 tokens, native MXFP4 experts",
@@ -328,7 +331,7 @@ CATALOG = (
         resident_gb=114.76, experts_gb=1446.46, dense_read_gb=111.52, active_gb=137.35, layers=93),
     CatalogModel(
         id="qwen-image-2.1", family="qwen_image", name="Qwen-Image-2.1",
-        repo="Qwen/Qwen-Image-2.1", disk_gb=33.1,
+        repo="Qwen/Qwen-Image-2.1", revision="d26bb61231c349cf6b7896fa83353113880e1ba3", disk_gb=33.1,
         # docs/qwen-image.md: 9.0 GB peak for one 768x512 image with the text
         # encoder loaded per prompt, 16.0 GB with everything resident.
         ram_min_gb=12, ram_good_gb=18, dense_gb=8.5, rank=10, size_class="small",
@@ -337,7 +340,7 @@ CATALOG = (
         prebuilt_since="2.0.0", doc="docs/qwen-image.md"),
     CatalogModel(
         id="qwen-image-2.1-turbo", family="qwen_image", name="Qwen-Image-2.1-Turbo",
-        repo="Qwen/Qwen-Image-2.1-Turbo", disk_gb=32.5,
+        repo="Qwen/Qwen-Image-2.1-Turbo", revision="fc13ba1986fcb905854dc8de2f52eee395f49b5b", disk_gb=32.5,
         # the base model's text encoder (byte for byte) and the same DiT shapes, so the
         # same RAM; its VAE is the bf16 one (0.7 GB on disk, f32 in RAM as the base's)
         ram_min_gb=12, ram_good_gb=18, dense_gb=8.5, rank=10, size_class="small",

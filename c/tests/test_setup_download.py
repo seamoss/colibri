@@ -597,6 +597,26 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(Path(dest).read_bytes(), b"abcdef")
 
 
+    def test_resolve_revision(self):
+        import io
+        import json
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        seen = []
+        def opener(request, **kwargs):
+            seen.append(request.full_url)
+            return io.BytesIO(json.dumps({"sha": sha}).encode())
+        self.assertEqual(setup_download.resolve_revision("test/repo", base="https://example.test",
+                                                         opener=opener), sha)
+        self.assertEqual(seen, ["https://example.test/api/models/test/repo/revision/main"])
+        # a full commit id needs no request
+        self.assertEqual(setup_download.resolve_revision("test/repo", sha, opener=opener), sha)
+        self.assertEqual(len(seen), 1)
+        for body in (b'{"sha": "main"}', b'{}', b'not json', b'[]'):
+            with self.subTest(body=body):
+                with self.assertRaises(setup_download.DownloadError):
+                    setup_download.resolve_revision("test/repo", base="https://example.test",
+                                                    opener=lambda *a, **k: io.BytesIO(body))
+
     def test_listing_pagination_resolves_relative_links(self):
         import io
         import json

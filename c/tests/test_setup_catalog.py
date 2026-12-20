@@ -48,6 +48,14 @@ class CatalogAgreesWithTheRegistry(unittest.TestCase):
                     self.assertTrue((Path(__file__).resolve().parent.parent / "tools"
                                      / f"{step[0]}.py").is_file(), step)
 
+    def test_every_entry_is_pinned_to_a_commit(self):
+        # the listing's hashes and the bytes both come from this commit: a repository
+        # that changes (or is taken over) upstream cannot change what setup installs
+        import re
+        for entry in setup_catalog.CATALOG:
+            with self.subTest(entry=entry.id):
+                self.assertRegex(entry.revision, re.compile(r"^[0-9a-f]{40}$"))
+
     def test_lookup(self):
         self.assertEqual(setup_catalog.by_id("qwen36-35b").family, "qwen36")
         with self.assertRaises(KeyError):
