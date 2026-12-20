@@ -1038,9 +1038,9 @@ def gguf_geometry(parts):
     return g
 
 
-def gguf_variants(repo):
+def gguf_variants(repo, revision="main"):
     groups = {}
-    for f in setup_download.list_repo_files(repo, "main"):
+    for f in setup_download.list_repo_files(repo, revision):
         p = f["path"]
         base = os.path.basename(p).lower()
         if not p.endswith(".gguf") or base.startswith("mmproj") or "imatrix" in base:
@@ -1174,7 +1174,9 @@ def start_catalog_download(model_id):
 
 
 def start_gguf_download(repo, stem):
-    variants, mtp = gguf_variants(repo)
+    # one commit for the listing (and its hashes) and for every byte fetched
+    revision = setup_download.resolve_revision(repo, "main", token=setup_download.hf_token())
+    variants, mtp = gguf_variants(repo, revision)
     v = next((x for x in variants if x["stem"] == stem), None)
     if not v:
         raise ValueError("%s: no variant %s" % (repo, stem))
@@ -1195,7 +1197,7 @@ def start_gguf_download(repo, stem):
         if r.returncode:
             raise RuntimeError("coli import: %s" % (r.stderr or r.stdout)[-400:])
         j["msg"] = "importato in %s" % out
-    threading.Thread(target=run_download, args=(job, repo, "main", files, dest, after), daemon=True).start()
+    threading.Thread(target=run_download, args=(job, repo, revision, files, dest, after), daemon=True).start()
     return job
 
 

@@ -83,6 +83,27 @@ def _matches(path, patterns):
     return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
 
 
+def resolve_revision(repo, revision="main", *, token=None, base=None, opener=None, timeout=30):
+    """The commit a branch or tag names now (40 hex digits). A download that lists its
+    files at one commit and fetches them at the same one cannot mix two versions of a
+    repository that changes while it runs. A full commit id is returned as it is."""
+    if re.fullmatch(r"[0-9a-f]{40}", revision or ""):
+        return revision
+    opener = opener or urllib.request.urlopen
+    url = f"{base or endpoint()}/api/models/{repo}/revision/{urllib.parse.quote(revision, safe='')}"
+    try:
+        with opener(_request(url, token), timeout=timeout) as response:
+            sha = json.loads(response.read().decode("utf-8")).get("sha")
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise DownloadError(f"{repo}@{revision}: cannot resolve the commit (HTTP {error.code})")
+    except (urllib.error.URLError, OSError, ValueError, AttributeError) as error:
+        raise DownloadError(f"{repo}@{revision}: cannot resolve the commit ({error})")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise DownloadError(f"{repo}@{revision}: the hub gave no commit id")
+    return sha
+
+
 def list_repo_files(repo, revision="main", *, include=(), exclude=(), token=None,
                     base=None, opener=None, timeout=60):
     """Files of a model repository: [{path, size, sha256, git_oid}].
