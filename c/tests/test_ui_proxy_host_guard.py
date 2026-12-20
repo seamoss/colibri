@@ -110,6 +110,29 @@ class UiProxyHostGuardTest(unittest.TestCase):
                 self.assertEqual(status, 403)
         self.assertEqual(Upstream.hits, [])
 
+    def raw_length(self, length):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.putrequest("POST", "/v1/chat/completions", skip_host=True)
+            conn.putheader("Host", "127.0.0.1:%d" % self.port)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", length)
+            conn.endheaders(b"{}")
+            response = conn.getresponse()
+            return response.status
+        finally:
+            conn.close()
+
+    def test_a_body_past_the_limit_is_refused_unread(self):
+        self.assertEqual(self.raw_length(str(ui.responses_shim.MAX_BODY + 1)), 413)
+        self.assertEqual(Upstream.hits, [])
+
+    def test_an_invalid_content_length_is_refused(self):
+        for value in ("abc", "-5"):
+            with self.subTest(value=value):
+                self.assertEqual(self.raw_length(value), 400)
+        self.assertEqual(Upstream.hits, [])
+
     # the operator's way out
     def test_an_allowed_host_is_accepted_and_others_still_are_not(self):
         ui.Handler.allowed_hosts = ("ui.example.com",)

@@ -986,23 +986,27 @@ def extract_archive(archive, dest):
 
 def _download_asset(release, name, folder):
     """Download one asset of `release` (find_release) into `folder`, checked against
-    the release's SHA256SUMS.txt when it has one. Returns the file's path."""
+    the release's SHA256SUMS.txt. A release without one is refused: the archive holds
+    the engine that setup runs next, and every release since v1.1.0 publishes its sums.
+    Returns the file's path."""
     url = release["assets"].get(name)
     if not url:
         raise SetupError(f"release {release['tag']} has no {name}")
     sums = {}
-    if release["assets"].get("SHA256SUMS.txt"):
-        try:
-            request = urllib.request.Request(release["assets"]["SHA256SUMS.txt"],
-                                             headers={"User-Agent": "colibri-setup"})
-            with urllib.request.urlopen(request, timeout=30) as response:
-                sums = parse_sha256sums(response.read().decode("utf-8", "replace"))
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
-            if isinstance(error, urllib.error.HTTPError):
-                error.close()
-            raise SetupError(f"cannot read SHA256SUMS.txt for {name}: {error}") from error
-        if name not in sums:
-            raise SetupError(f"release {release['tag']}: SHA256SUMS.txt has no valid SHA256 for {name}")
+    if not release["assets"].get("SHA256SUMS.txt"):
+        raise SetupError(f"release {release['tag']} has no SHA256SUMS.txt to check {name} against; "
+                         "build the engine from source instead (a compiler and `./coli build`)")
+    try:
+        request = urllib.request.Request(release["assets"]["SHA256SUMS.txt"],
+                                         headers={"User-Agent": "colibri-setup"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            sums = parse_sha256sums(response.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        raise SetupError(f"cannot read SHA256SUMS.txt for {name}: {error}") from error
+    if name not in sums:
+        raise SetupError(f"release {release['tag']}: SHA256SUMS.txt has no valid SHA256 for {name}")
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, name)
     # The asset size is not in the listing we keep; HEAD-less: let the server tell.
@@ -1012,10 +1016,9 @@ def _download_asset(release, name, folder):
             data = response.read()
     except (urllib.error.URLError, OSError) as error:
         raise SetupError(f"cannot download {name}: {error}")
-    if sums.get(name):
-        import hashlib
-        if hashlib.sha256(data).hexdigest() != sums[name]:
-            raise SetupError(f"{name}: checksum does not match SHA256SUMS.txt")
+    import hashlib
+    if hashlib.sha256(data).hexdigest() != sums[name]:
+        raise SetupError(f"{name}: checksum does not match SHA256SUMS.txt")
     with open(path, "wb") as handle:
         handle.write(data)
     return path

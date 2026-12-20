@@ -1357,16 +1357,23 @@ class Releases(HomeTestCase):
                     self.assertIn(name, str(caught.exception))
                     self.assertEqual(requests[before:], ["/SHA256SUMS.txt"])
                     self.assertFalse(Path(folder, name).exists())
-            for value in ("valid", "legacy"):
-                with self.subTest(case=value):
-                    mode["value"] = value
-                    selected = release if value == "valid" else {
-                        "tag": release["tag"], "assets": {name: release["assets"][name]}}
-                    before = len(requests)
-                    path = setup_flow._download_asset(selected, name, os.path.join(self.tmp.name, value))
-                    self.assertEqual(Path(path).read_bytes(), archive)
-                    self.assertEqual(requests[before:], (["/SHA256SUMS.txt"] if value == "valid" else [])
-                                     + ["/" + name])
+            with self.subTest(case="legacy"):
+                # a release without SHA256SUMS.txt (only v1.0.0): refused, nothing downloaded
+                mode["value"] = "valid"
+                legacy = {"tag": release["tag"], "assets": {name: release["assets"][name]}}
+                before = len(requests)
+                folder = os.path.join(self.tmp.name, "legacy")
+                with self.assertRaises(setup_flow.SetupError) as caught:
+                    setup_flow._download_asset(legacy, name, folder)
+                self.assertIn("SHA256SUMS.txt", str(caught.exception))
+                self.assertEqual(requests[before:], [])
+                self.assertFalse(Path(folder, name).exists())
+            with self.subTest(case="valid"):
+                mode["value"] = "valid"
+                before = len(requests)
+                path = setup_flow._download_asset(release, name, os.path.join(self.tmp.name, "valid"))
+                self.assertEqual(Path(path).read_bytes(), archive)
+                self.assertEqual(requests[before:], ["/SHA256SUMS.txt", "/" + name])
         finally:
             server.shutdown()
             server.server_close()

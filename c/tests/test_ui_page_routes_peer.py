@@ -169,9 +169,26 @@ class StartupTest(unittest.TestCase):
         self.assertEqual(self.get(port, "/web/status"), 200)
 
     def test_the_flag_on_a_wildcard_bind_warns(self):
-        proc, _ = self.start("--host", "0.0.0.0", "--allow-remote-ui")
+        proc, _ = self.start("--host", "0.0.0.0", "--allow-remote-ui", env={"COLI_ALLOW_INSECURE_BIND": "1"})
         proc.kill()
         self.assertIn("--allow-remote-ui", proc.stderr.read())
+
+    def test_a_wildcard_bind_without_a_key_is_refused(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        environ = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        for name in ("COLI_API_KEY", "COLI_ALLOW_INSECURE_BIND", "COLI_UI_ALLOW_REMOTE"):
+            environ.pop(name, None)
+        done = subprocess.run([sys.executable, str(C.parent / "ui" / "server.py"), "--port", str(port),
+                               "--backend", "http://gateway.invalid:8000", "--host", "0.0.0.0"],
+                              capture_output=True, text=True, env=environ, timeout=30)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("COLI_API_KEY", done.stderr)
+
+    def test_a_wildcard_bind_with_a_key_starts(self):
+        proc, _ = self.start("--host", "0.0.0.0", env={"COLI_API_KEY": "k"})
+        self.assertIsNone(proc.poll())
 
 
 if __name__ == "__main__":

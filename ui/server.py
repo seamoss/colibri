@@ -225,7 +225,14 @@ class Handler(BaseHTTPRequestHandler):
     def _proxy(self, u=None):
         is_gateway = u is None
         u = u or self.backend
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > responses_shim.MAX_BODY:
+            # held in memory before the gateway could refuse it: the shim's limit bounds it here too
+            self.close_connection = True   # the body stays unread
+            return self._json(413 if length > 0 else 400, {"error": {"message": "request body too large or invalid Content-Length"}})
         body = self.rfile.read(length) if length else None
         headers = {k: v for k, v in self.headers.items()
                    if k.lower() not in HOP and k.lower() not in ("origin", "cookie")}
@@ -484,6 +491,16 @@ def main():
         print("WARNING: --allowed-host '*' accepts ANY Host header (DNS-rebinding guard disabled)", file=sys.stderr)
     Handler.allow_remote = a.allow_remote_ui
     Handler.api_key = os.environ.get("COLI_API_KEY") or ""
+    if a.host.strip("[]").lower() not in LOOPBACK and not Handler.api_key:
+        # The gateway's fail-closed rule (openai_server.py, #SEC-6), here too: the gateway behind this
+        # proxy listens on loopback, so its own check never sees that the UI port is open to the network.
+        if os.environ.get("COLI_ALLOW_INSECURE_BIND") == "1":
+            print("WARNING: binding %s beyond localhost with NO auth (COLI_ALLOW_INSECURE_BIND=1)" % (a.host or "*"),
+                  file=sys.stderr)
+        else:
+            print("refusing to bind %s beyond localhost without COLI_API_KEY set "
+                  "(set COLI_ALLOW_INSECURE_BIND=1 to override)" % (a.host or "*"), file=sys.stderr)
+            sys.exit(1)
     Handler.session_token = secrets.token_urlsafe(32)
     if a.allow_remote_ui and a.host.strip("[]").lower() not in LOOPBACK:
         print("WARNING: --allow-remote-ui: any machine that can reach %s:%d can download and switch models and "
