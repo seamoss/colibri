@@ -55,6 +55,92 @@ class DownloadTest(unittest.TestCase):
         patcher = mock.patch.object(setup_download.time, "sleep")
         patcher.start()
         self.addCleanup(patcher.stop)
+        # A Hugging Face cache of this test's own: never the machine's (empty unless a test fills it)
+        self.hf_cache = os.path.join(self.tmp.name, "hf-hub")
+        env = mock.patch.dict(os.environ, {"HF_HUB_CACHE": self.hf_cache})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("COLI_HF_CACHE", "HUGGINGFACE_HUB_CACHE"):
+            os.environ.pop(name, None)
+
+    def cache_blob(self, spec, data, repo="models--someone--else"):
+        """data as huggingface_hub keeps it: blobs/<content hash>"""
+        key = spec.get("sha256") or spec["git_oid"]
+        blob = Path(self.hf_cache, repo, "blobs", key)
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(data)
+        return blob
+
+    def fetched(self, name):
+        return [r for r in self.hub.requests if r["path"].endswith("/" + name) and "/cdn/" in r["path"]]
+
+    def test_hf_cache_files_are_not_downloaded(self):
+        files = self.listing()
+        by = {f["path"]: f for f in files}
+        shard, config = "model-00000.safetensors", "config.json"
+        big = self.cache_blob(by[shard], self.files[shard])
+        small = self.cache_blob(by[config], self.files[config])
+        said = []
+        with mock.patch.object(setup_download, "LINK_MIN", 100_000):
+            setup_download.download_repo(REPO, "main", self.dst, files, base=self.hub.base, notify=said.append)
+        for name, data in self.files.items():
+            self.assertEqual(Path(self.dst, *name.split("/")).read_bytes(), data)
+        self.assertEqual(self.fetched(shard), [])
+        self.assertEqual(self.fetched(config), [])
+        self.assertTrue(self.fetched("model-00001.safetensors"))      # not in the cache: downloaded
+        # the large file shares the blob's inode, the small one is a copy of its own
+        self.assertTrue(os.path.samefile(big, Path(self.dst, shard)))
+        self.assertFalse(os.path.samefile(small, Path(self.dst, config)))
+        self.assertTrue(any("2 files" in line and "Hugging Face cache" in line for line in said), said)
+        self.assertTrue(setup_download.is_complete(self.dst))
+
+    def test_a_blob_kept_as_a_link_into_a_shared_store(self):
+        # newer huggingface_hub: blobs/<sha256> -> ../../blobs/<xx>/<xet hash>, the bytes held once per cache
+        files = self.listing()
+        shard = "model-00000.safetensors"
+        spec = next(f for f in files if f["path"] == shard)
+        store = Path(self.hf_cache, "blobs", "ab", "ab" + "0" * 62)
+        store.parent.mkdir(parents=True)
+        store.write_bytes(self.files[shard])
+        link = Path(self.hf_cache, "models--a--b", "blobs", spec["sha256"])
+        link.parent.mkdir(parents=True)
+        link.symlink_to(os.path.relpath(store, link.parent))
+        with mock.patch.object(setup_download, "LINK_MIN", 1):
+            setup_download.download_repo(REPO, "main", self.dst, files, base=self.hub.base)
+        dest = Path(self.dst, shard)
+        self.assertFalse(dest.is_symlink())
+        self.assertTrue(os.path.samefile(store, dest))   # a hard link to the bytes, not to the link
+        self.assertEqual(self.fetched(shard), [])
+
+    def test_a_cache_blob_with_other_bytes_is_not_used(self):
+        files = self.listing()
+        shard = "model-00000.safetensors"
+        spec = next(f for f in files if f["path"] == shard)
+        blob = self.cache_blob(spec, os.urandom(len(self.files[shard])))   # right name and size, wrong content
+        setup_download.download_repo(REPO, "main", self.dst, files, base=self.hub.base)
+        self.assertEqual(Path(self.dst, shard).read_bytes(), self.files[shard])
+        self.assertTrue(self.fetched(shard))
+        self.assertNotEqual(blob.read_bytes(), self.files[shard])   # the cache is left as it was
+
+    def test_cache_reuse_can_be_turned_off(self):
+        files = self.listing()
+        shard = "model-00000.safetensors"
+        self.cache_blob(next(f for f in files if f["path"] == shard), self.files[shard])
+        with mock.patch.dict(os.environ, {"COLI_HF_CACHE": "0"}):
+            setup_download.download_repo(REPO, "main", self.dst, files, base=self.hub.base)
+        self.assertTrue(self.fetched(shard))
+
+    def test_a_copy_when_the_link_fails(self):
+        files = self.listing()
+        shard = "model-00000.safetensors"
+        blob = self.cache_blob(next(f for f in files if f["path"] == shard), self.files[shard])
+        with mock.patch.object(setup_download, "LINK_MIN", 1), \
+             mock.patch.object(setup_download.os, "link", side_effect=OSError(18, "cross-device link")):
+            setup_download.download_repo(REPO, "main", self.dst, files, base=self.hub.base)
+        self.assertEqual(Path(self.dst, shard).read_bytes(), self.files[shard])
+        self.assertFalse(os.path.samefile(blob, Path(self.dst, shard)))
+        self.assertFalse(Path(self.dst, shard + ".part").exists())
+        self.assertEqual(self.fetched(shard), [])
 
     def listing(self, **kw):
         return setup_download.list_repo_files(REPO, "main", base=self.hub.base, **kw)
