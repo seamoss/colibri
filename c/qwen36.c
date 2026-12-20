@@ -659,21 +659,41 @@ static void encode_text(const char *text,int **out_ids,int *out_n){
     *out_ids=ids; *out_n=n;
 }
 
+/* A token id from tokenizer.json: a finite whole number in [0, Q36_TOK_MAX_ID],
+ * or -1. Casting an arbitrary double to int is undefined, and a huge id would
+ * size the id->piece table. */
+#define Q36_TOK_MAX_ID 10000000
+static int q36_tok_id(const jval *v){
+    if (!v || v->t != J_NUM || !isfinite(v->num) || v->num < 0 || v->num > Q36_TOK_MAX_ID
+        || floor(v->num) != v->num) return -1;
+    return (int)v->num;
+}
+
 /* Load Qwen tokenizer.json and build an id->piece table from model.vocab
  * and added_tokens. Merges are irrelevant for decoding. */
 static void load_tokenizer(const char *path){
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "[tok] cannot open %s\n", path); return; }
-    fseek(f,0,SEEK_END); long n = ftell(f); fseek(f,0,SEEK_SET);
-    char *buf = malloc(n+1);
-    if (fread(buf,1,(size_t)n,f) != (size_t)n) { /* ignore short read */ }
+    /* the same limits as qwen38.c's loader: a tokenizer.json is at most 256 MB */
+    long n = -1;
+    if (!fseek(f,0,SEEK_END)) n = ftell(f);
+    if (n < 0 || n > (256L<<20) || fseek(f,0,SEEK_SET)) {
+        fprintf(stderr, "[tok] invalid or oversized tokenizer %s\n", path); fclose(f); return;
+    }
+    char *buf = malloc((size_t)n+1u);
+    if (!buf || fread(buf,1,(size_t)n,f) != (size_t)n) {
+        fprintf(stderr, "[tok] cannot read %s\n", path); free(buf); fclose(f); return;
+    }
     buf[n] = 0; fclose(f);
     char *arena = NULL;
     jval *root = json_parse(buf, &arena);
+    if (!root || root->t != J_OBJ) { fprintf(stderr, "[tok] invalid tokenizer JSON in %s\n", path); free(buf); return; }
     jval *model = json_get(root, "model"); if (!model) model = root;
     jval *vocab = json_get(model, "vocab");
     if (!vocab) vocab = json_get(model, "tokens");
-    if (!vocab) { fprintf(stderr, "[tok] no model.vocab/tokens in %s\n", path); free(buf); return; }
+    if (!vocab || (vocab->t != J_OBJ && vocab->t != J_ARR) || vocab->len < 1 || vocab->len > Q36_TOK_MAX_ID+1) {
+        fprintf(stderr, "[tok] no valid model.vocab/tokens in %s\n", path); free(buf); return;
+    }
     jval *adds = json_get(root, "added_tokens");
     {   /* Flint's pre-tokenizer: a Split of \p{N}{1,3} first, and the punctuation class later */
         jval *pt = json_get(root, "pre_tokenizer"), *seq = pt ? json_get(pt, "pretokenizers") : NULL;
@@ -704,21 +724,25 @@ static void load_tokenizer(const char *path){
 
     int mx = 0;
     if (vocab->t == J_OBJ){
-        for (int i=0;i<vocab->len;i++){ int id=(int)vocab->kids[i]->num; if(id>mx)mx=id; }
+        for (int i=0;i<vocab->len;i++){
+            int id = q36_tok_id(vocab->kids[i]);
+            if (id < 0) { fprintf(stderr, "[tok] invalid vocabulary id in %s\n", path); free(buf); return; }
+            if (id > mx) mx = id;
+        }
     } else {
         mx = vocab->len - 1;
     }
     if (adds && adds->t==J_ARR){
         for (int k=0;k<adds->len;k++){
-            jval *t = adds->kids[k];
-            int id = (int)jnum(t,"id");
-            if (id > mx) mx = id;
+            int id = q36_tok_id(json_get(adds->kids[k],"id"));
+            if (id > mx) mx = id;   /* an invalid id (-1) is skipped below */
         }
     }
 
     g_tok = calloc((size_t)mx+1, sizeof(char*));
+    if (!g_tok) { fprintf(stderr, "[tok] OOM loading %s\n", path); free(buf); return; }
     if (vocab->t == J_OBJ){
-        for (int i=0;i<vocab->len;i++){ int id=(int)vocab->kids[i]->num; if(id>=0 && id<=mx) g_tok[id]=strdup(vocab->keys[i]); }
+        for (int i=0;i<vocab->len;i++){ int id=q36_tok_id(vocab->kids[i]); if(id>=0 && id<=mx) g_tok[id]=strdup(vocab->keys[i]); }
     } else {
         for (int i=0;i<vocab->len;i++){ if(vocab->kids[i] && vocab->kids[i]->t==J_STR) g_tok[i]=strdup(vocab->kids[i]->str); }
     }
@@ -726,7 +750,7 @@ static void load_tokenizer(const char *path){
         for (int k=0;k<adds->len;k++){
             jval *t = adds->kids[k];
             const char *c = jstr(t,"content");
-            int id = (int)jnum(t,"id");
+            int id = q36_tok_id(json_get(t,"id"));
             /* Only the non-special ones: <think>, </think>, <tool_call>,
              * <tool_response> are text the gateway parses. Special tokens
              * (<|im_start|>, <|endoftext|>, ...) keep decoding to nothing,
