@@ -1092,6 +1092,122 @@ def hf_search(q, limit=40):
     return out
 
 
+# ---------------------------------------------------- models already in colibri's own format
+# Converted checkpoints (the converters' `library_name: colibri`, and cards tagged by hand) carry
+# the tag "colibri" on the Hub. The Hub ignores ?library=colibri, a library it does not know, and
+# answers with every model there is, so the tag is what is asked for, and checked again here.
+NATIVE_TAG = "colibri"
+# What a model folder has no use for: other formats of the same weights, code, pictures.
+NATIVE_EXCLUDE = ("*.gguf", "*.bin", "*.pt", "*.pth", "*.ckpt", "*.pkl", "*.pickle", "*.h5", "*.onnx", "*.msgpack",
+                  "*.py", "*.sh", "*.bat", "*.exe", "*.dll", "*.so", "*.dylib",
+                  "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.mp4", ".gitattributes")
+REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def native_family(config):
+    """The text engine that serves a config.json, from colibri's own registry; None when none does."""
+    import family_registry
+    try:
+        d = family_registry.family_for_config(config)
+    except (family_registry.FamilyConfigError, family_registry.UnknownFamilyError):
+        return None
+    return None if d.capabilities.decision or d.modality != "text" else d
+
+
+def native_search(q, limit=100):
+    """The Hub's models in colibri's format, most downloaded first, without the catalog's own
+    (the page lists those above). `supported`: an engine here reads its model_type and the
+    files it needs are there; `why` says what is missing otherwise."""
+    key = "native:" + (q or "").strip().lower()
+    hit = _search_cache.get(key)
+    if hit and hit[1] > time.time():
+        rows = hit[0]
+    else:
+        params = [("filter", NATIVE_TAG), ("sort", "downloads"), ("direction", "-1"), ("limit", str(limit))]
+        params += [("expand[]", k) for k in ("downloads", "likes", "lastModified", "config", "gated", "tags", "sha", "siblings")]
+        if (q or "").strip():
+            params.insert(0, ("search", q.strip()))
+        catalog = setup_catalog.catalog()
+        # by commit too: a repository renamed on the Hub answers under its new name
+        known = {e.repo.lower() for e in catalog} | {e.revision for e in catalog if e.revision != "main"}
+        rows = []
+        for r in http_json(setup_download.endpoint() + "/api/models?" + urllib.parse.urlencode(params), timeout=30):
+            repo = r.get("id") or ""
+            if NATIVE_TAG not in (r.get("tags") or []) or not REPO_RE.fullmatch(repo):
+                continue
+            if repo.lower() in known or r.get("sha") in known:
+                continue
+            names = {f.get("rfilename") or "" for f in r.get("siblings") or []}
+            config = r.get("config") or {}
+            family = native_family(config)
+            missing = [n for n in ("config.json", "tokenizer.json") if n not in names]
+            if not any(n.endswith(".safetensors") for n in names):
+                missing.append("*.safetensors")
+            rows.append({"repo": repo, "arch": config.get("model_type"), "engine": family.id if family else None,
+                         "supported": bool(family) and not missing, "missing": missing, "gated": bool(r.get("gated")),
+                         "downloads": r.get("downloads"), "likes": r.get("likes"),
+                         "updated": (r.get("lastModified") or "")[:10]})
+        _search_cache[key] = (rows, time.time() + 600)
+    here = {r["repo"]: r["path"] for r in installed() if r.get("repo")}
+    return [dict(r, installed=here.get(r["repo"])) for r in rows]
+
+
+def native_repo(repo):
+    """(commit, its files, its engine's family, its config) of a model in colibri's format;
+    ValueError when no engine here serves it"""
+    if not REPO_RE.fullmatch(repo or ""):
+        raise ValueError("%r: not a Hugging Face repository name" % repo)
+    token = setup_download.hf_token()
+    revision = setup_download.resolve_revision(repo, "main", token=token)
+    files = setup_download.list_repo_files(repo, revision, exclude=NATIVE_EXCLUDE, token=token)
+    names = {f["path"] for f in files}
+    missing = [n for n in ("config.json", "tokenizer.json") if n not in names]
+    if not any(n.endswith(".safetensors") for n in names):
+        missing.append("*.safetensors")
+    if missing:
+        raise ValueError("%s: manca %s" % (repo, ", ".join(missing)))
+    config = http_json(setup_download.file_url(repo, revision, "config.json"),
+                       headers={"Authorization": "Bearer " + token} if token else None)
+    family = native_family(config)
+    if family is None:
+        kind = config.get("model_type") if isinstance(config, dict) else None
+        raise ValueError("%s: architettura %s: colibri non la legge" % (repo, kind or "?"))
+    return revision, files, family, config
+
+
+def native_files(repo):
+    """One model in colibri's format, as gguf_files answers: its size and what fits here, from
+    every shard's own header (Range reads, nothing downloaded)."""
+    from concurrent.futures import ThreadPoolExecutor
+    revision, files, family, config = native_repo(repo)
+    total = sum(f["size"] for f in files)
+    row = {"stem": repo, "quant": "colibri", "label": "colibri", "bytes": total,
+           "parts": sum(1 for f in files if f["path"].endswith(".safetensors"))}
+    try:
+        key = "native:%s@%s" % (repo, revision)
+        with _glock:
+            g = GEO.get(key)
+        if g is None:
+            def one(f):
+                sz = {}
+                st_remote(repo, revision, f["path"], sz)
+                return sz
+            sz = {}
+            with ThreadPoolExecutor(8) as pool:
+                for part in pool.map(one, [f for f in files if f["path"].endswith(".safetensors")]):
+                    for k, v in part.items():
+                        sz[k] = sz.get(k, 0) + v
+            g = geo_from_config(config)
+            if not g["E"]:                       # a dense model: everything is read every token
+                g.update(k=1, E=1)
+            g = _geo_put(key, dict(g, source="headers", **geo_from_sizes(sz)))
+        row["tiers"] = tiers_for(g, total, 0, False, family.id, accel=family.supports_accelerator)
+        row["k"], row["E"] = g.get("k"), g.get("E")
+    except Exception as e:   # noqa: BLE001 - it can still be downloaded; the page says there is no estimate
+        row["tiers"], row["error"] = None, "header: %s" % e
+    return {"repo": repo, "native": True, "revision": revision, "variants": [row], "mtp": []}
+
+
 def _gguf_parse(buf):
     """Metadata and tensor table of a GGUF header held in buf. IndexError when buf is too
     short (the caller reads more)."""
@@ -1365,6 +1481,17 @@ def start_gguf_download(repo, stem):
     return job
 
 
+def start_native_download(repo):
+    """A model in colibri's own format from any repository: one commit for the listing, its
+    hashes and every byte, in a folder named after the owner too (many share a model's name)."""
+    revision, files, _family, _config = native_repo(repo)
+    dest = os.path.join(roots()[0], slug(repo))
+    job, fresh = download_job(repo, dest, repo=repo)
+    if fresh:
+        threading.Thread(target=run_download, args=(job, repo, revision, files, dest), daemon=True).start()
+    return job
+
+
 def proc_children(pid):
     out = []
     if not os.path.isdir("/proc/self"):   # macOS: ps
@@ -1569,10 +1696,12 @@ def get(path, q):
                      "can_switch": LINUX or DARWIN, "gguf_arches": sorted(gguf_arches())}
     if path == "/models/search":
         return 200, {"q": q.get("q", ""), "results": hf_search(q.get("q", ""))}
+    if path == "/models/search/native":
+        return 200, {"q": q.get("q", ""), "results": native_search(q.get("q", ""))}
     if path == "/models/files":
         if not CAL["from"]:
             installed_rows()
-        return 200, gguf_files(q["repo"])
+        return 200, native_files(q["repo"]) if q.get("native") == "1" else gguf_files(q["repo"])
     if path == "/models/jobs":
         with _jlock:
             return 200, {"jobs": [job_view(j) for j in sorted(JOBS.values(), key=lambda j: -j["started"])]}
@@ -1586,7 +1715,9 @@ def post(path, b):
             return 409, {"error": "il motore sta lavorando: la misura verrebbe falsata"}
         return 200, refresh_machine(measure=True)
     if path == "/models/download":
-        return 200, job_view(start_catalog_download(b["id"]) if b.get("id") else start_gguf_download(b["repo"], b["stem"]))
+        return 200, job_view(start_catalog_download(b["id"]) if b.get("id") else
+                             start_native_download(b["repo"]) if b.get("native") is True else
+                             start_gguf_download(b["repo"], b["stem"]))
     if path == "/models/use":
         return 200, job_view(switch_model(b["path"], bool(b.get("force")), b.get("tier")))
     m = re.fullmatch(r"/models/jobs/([0-9a-f]+)/cancel", path)
