@@ -148,7 +148,7 @@ picks at start-up by GPU:
 |---|---|---|---|
 | `coli_cuda_dsv4_dg.dll` | `make cuda-dsv4-dg-dll` (from a vcvars64 shell; fetches the pinned DeepGEMM headers on first use) | DeepGEMM tensor-core prefill paths + generic kernels | compute capability 12.x (RTX 50-series) |
 | `coli_cuda_dsv4.dll` | `make cuda-dsv4-dll CUDA_ARCH=portable` | generic CUDA kernels only (fp32 compute from fp8/fp4 decode) | any sm_80+ (RTX 30/40/50, A/H series) |
-| `coli_cuda_dsv4.dll` | `make cuda-dsv4-dll CUDA_ARCH=portable-pre-ampere NO_TC=1`, CUDA <= 12.9 | the same generic kernels, plus sm_61/sm_75 code (see [GPU coverage](#gpu-coverage)) | Pascal and Turing too (GTX 10/16, RTX 20) |
+| `coli_cuda_dsv4.dll` | `make cuda-dsv4-dll CUDA_ARCH=portable-pre-ampere NO_TC=1`, CUDA <= 12.9 | the same generic kernels, plus sm_61/sm_70/sm_75 code (see [GPU coverage](#gpu-coverage)) | Pascal, Volta and Turing too (GTX 10/16, Titan V, V100, RTX 20) |
 
 The release's Windows CUDA package (`colibri-<tag>-windows-x86_64-cuda.zip`)
 carries both, built with `DSV4_TC=0`: that leaves out the opt-in cuBLASLt
@@ -985,8 +985,8 @@ build's two activation-quantise kernels (`fp8_sim64`, `fp8_sim64_dynamic`)
 do call `__nv_cvt_float_to_fp8`, but `cuda_fp8.h` resolves that to native
 `cvt` PTX only at `__CUDA_ARCH__ >= 890` and to its own software path
 below, so it builds and runs on older cards. All of it compiles unchanged
-for sm_61 and sm_75, so `CUDA_ARCH=portable-pre-ampere NO_TC=1`, built with
-CUDA <= 12.9, extends the generic tier to Pascal and Turing. CUDA 13 dropped
+for sm_61, sm_70 and sm_75, so `CUDA_ARCH=portable-pre-ampere NO_TC=1`, built with
+CUDA <= 12.9, extends the generic tier to Pascal, Volta and Turing. CUDA 13 dropped
 `compute_61` (its `nvcc --list-gpu-arch` starts at `compute_75`), so nvcc
 stops at once with `Unsupported gpu architecture 'compute_61'`. With CUDA 13,
 a Turing card builds with `CUDA_ARCH=sm_75 NO_TC=1`.
@@ -1009,13 +1009,13 @@ is no software path to fall back to.
 |---|---|---|---|
 | CPU only (no DLL / `DSV4_CUDA=0` / Linux default) | — | CPU reference | CPU reference |
 | generic DLL / `CUDA=1` | any sm_80+ | GPU attention block, indexer, generic batched MoE on the VRAM bank | GPU attention, indexer, expert mirrors |
-| generic, pre-Ampere / `CUDA=1 CUDA_ARCH=portable-pre-ampere NO_TC=1`, CUDA <= 12.9 | sm_61 (Pascal), sm_75 (Turing) | as generic | as generic |
+| generic, pre-Ampere / `CUDA=1 CUDA_ARCH=portable-pre-ampere NO_TC=1`, CUDA <= 12.9 | sm_61 (Pascal), sm_70 (Volta), sm_75 (Turing) | as generic | as generic |
 | DeepGEMM DLL / `CUDA=1 DEEPGEMM=1` | compute 12.x | as generic + tensor-core dense/MoE GEMMs | same as generic |
 | multi-GPU layer placement | up to 16 visible CUDA devices | contiguous layer ranges, with dense mirrors and KV on the owning device | per-device expert caches; layers still execute sequentially |
 
 The runtime check `dsv4_cuda_backend_arch_ok` admits sm_60 and up for the
 generic build. It is deliberately independent of what the binary contains: a
-`CUDA_ARCH=portable` build has no sm_61/sm_75 cubin, and running it on such a
+`CUDA_ARCH=portable` build has no sm_61/sm_70/sm_75 cubin, and running it on such a
 card fails at launch with `"no kernel image is available"` rather than producing
 a wrong answer. Build with `portable-pre-ampere` for those cards.
 
@@ -1178,6 +1178,7 @@ Defaults in parentheses; all read by `c/deepseek_v4.c` unless noted `.cu`.
 | `DSV4_CUDA_MOE_GROUPED` (1, `.cu`) | expert-grouped MoE GEMM rows; `0` = legacy replicated |
 | `V4_BANK_MAKE_ROOM` (0) | `1` = the decode mirror cache keeps only the 600 MiB headroom free and uses the prompt bank's VRAM; a bank, when a prompt creates it, releases the least recently used mirrors it needs (see [VRAM budget](#vram-budget-and-per-card-settings)); an explicit `DSV4_CUDA_VRAM_RESERVE_MB` still sets the reserve |
 | `V4_MOE_BANK_FULL` (off) | `=N`: prefetch a whole layer's experts above N tokens (measured worse) |
+| `V4_MOE_BANK_RESIDENT` (on) | a layer whose experts are all resident on the card (`DSV4_CUDA_RESIDENT_EXPERTS`) runs a prompt's MoE on the batched bank too, its slots copied on the card from the mirrors; `0`: the token pipeline |
 | `DSV4_MOE_EXPERT_MAJOR` (1, `.cu`) | generic batched MoE: expert-major fp4 kernel (weights read once per chunk); `0` = one matvec per route; `_VERIFY=1` compares both bit for bit (keeps the per-route results, also with `0`) |
 | `DSV4_MOE_EM_TB` (auto, `.cu`) | routes per pass of the expert-major kernel: unset = 2 below 4 routes per routed expert in the chunk, else 4; `2`, `3`, `4` or `6` forces one (anything else is ignored with a warning) |
 | `DSV4_MM_WARP` (auto, `.cu`) | generic dense batch matmul, fp8 shapes whose I is a multiple of 256: warp-per-row kernel for I ≤ 1024 (unset, empty or `auto`), `1` = all of them, `0` = off; `DSV4_MM_WARP_VERIFY=1` compares bit for bit (keeps the old kernel's results, also with `0`) |

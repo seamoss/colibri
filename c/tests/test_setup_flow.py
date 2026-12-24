@@ -695,7 +695,8 @@ class CudaEngineTable(unittest.TestCase):
     the same facts from the Makefiles and the sources."""
 
     OBJECTS = {"CUDA_OBJ": "backend_cuda.o", "INK_CUDA_OBJ": "backend_cuda_ink.o",
-               "CHAIN_CUDA_OBJ": "backend_cuda.o"}   # the dense chain's objects of CUDA_OBJ
+               "CHAIN_CUDA_OBJ": "backend_cuda.o",   # the dense chain's objects of CUDA_OBJ
+               "NC_CUDA_OBJ": "nemochonk_cuda.o"}   # NemoChonk's own kernels
 
     def rule(self, artifact):
         makefile = (C_DIR / "Makefile").read_text(encoding="utf-8")
@@ -760,10 +761,10 @@ class WindowsCudaPackage(unittest.TestCase):
         self.assertIn("inkling", expected)
         # what coli_cuda.dll's loader serves: the tier (backend_cuda.o) and inkling's bf16
         # matrices (backend_cuda_ink.o, its ink_ops table); every engine of CUDA_ENGINES but
-        # deepseek_v4, whose DLLs are their own
+        # deepseek_v4, whose DLLs are their own, and nemochonk, whose kernels have no DLL yet
         for fid in setup_flow.WINDOWS_CUDA_ENGINES:
             self.assertIn(setup_flow.CUDA_ENGINES[fid]["object"], ("backend_cuda.o", "backend_cuda_ink.o"), fid)
-        self.assertEqual(set(setup_flow.WINDOWS_CUDA_ENGINES), set(setup_flow.CUDA_ENGINES) - {"deepseek_v4"})
+        self.assertEqual(set(setup_flow.WINDOWS_CUDA_ENGINES), set(setup_flow.CUDA_ENGINES) - {"deepseek_v4", "nemochonk"})
         def exes(text):
             return {name[:-len(".exe")] for name in re.findall(r"[a-z0-9_]+\.exe", text)}
 
@@ -2657,6 +2658,21 @@ class CommandLine(HomeTestCase):
         result = self.coli("status", "--json")
         self.assertEqual(json.loads(result.stdout)["configured"], False)
         self.assertEqual(self.coli("logs").returncode, 1)
+
+    def test_logs_counts_lines_from_the_end(self):
+        """-n is how many lines from the end, at least one: 0 printed the whole log,
+        and -3 all of it but its first three lines."""
+        Path(setup_flow._ensure_log("serve")).write_text("".join(f"line {i}\n" for i in range(1, 11)))
+        result = self.coli("logs", "-n", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-3:], ["line 8", "line 9", "line 10"])
+        self.assertNotIn("line 7", result.stdout)
+        for bad in ("0", "-3", "x"):
+            with self.subTest(lines=bad):
+                result = self.coli("logs", "-n", bad)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("argument -n/--lines", result.stderr)
+                self.assertNotIn("line 4", result.stdout)
 
     def test_setup_help_lists_the_options(self):
         result = self.coli("setup", "--help")

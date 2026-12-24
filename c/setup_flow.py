@@ -22,6 +22,7 @@ COLI_SETUP_HOME):
 It installs nothing system-wide. When a package is missing it prints the exact
 command for this system and lets the user run it.
 """
+import platform
 import http.client
 import json
 import os
@@ -48,6 +49,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import setup_catalog  # noqa: E402
+import setup_components  # noqa: E402
 import setup_download  # noqa: E402
 import setup_hw  # noqa: E402
 from family_registry import family_by_id  # noqa: E402
@@ -410,7 +412,7 @@ TEXT_HINTS = {
     "cuda-win32": "the Windows CUDA build needs the CUDA Toolkit and MSVC: see docs/windows.md",
     "cuda-win32-release": ("unpack the release's windows-x86_64-cuda.zip next to the engines "
                            "(coli_cuda.dll and the CUDA builds of colibri, glm53, qwen36, qwen38, "
-                           "kimi_k3, deepseek_v41, mimo, inkling, olmoe, laya, gliner_decide and qwenimage)"),
+                           "kimi_k3, deepseek_v41, hy4_flash, ergo, mimo, inkling, olmoe, laya, gliner_decide and qwenimage)"),
     "build-other": "install gcc (with OpenMP) and make from your distribution",
     "vulkan-other": ("install the Vulkan loader development files, glslc (shaderc) and the "
                      "Mesa Vulkan drivers from your distribution"),
@@ -458,6 +460,16 @@ def package_hint(kinds, os_info=None, platform_name=None):
 #: on an integrated GPU the other engines stay on the CPU unless asked
 #: (--backend vulkan). A discrete GPU, with its own VRAM, runs Vulkan for every one.
 VULKAN_IGPU_MEASURED = frozenset({"qwen36", "qwen38"})
+#: The engines with no Vulkan path yet: CUDA on an NVIDIA card, else the CPU. Without this the
+#: setup would build them with VK=1 and announce a Vulkan GPU the engine never uses.
+NO_VULKAN_ENGINES = frozenset({"nemochonk"})
+
+
+def _backend_label(decision):
+    """the backend as the Engine line says it: a qwen38 CPU build on Apple Silicon is built with
+    Metal (the make arguments add METAL=1), so it says METAL"""
+    b = decision["backend"].upper()
+    return "METAL" if b == "CPU" and str(decision.get("reason", "")).startswith("Apple GPU") else b
 
 #: The engines with a CUDA path on Linux, and what their CUDA build needs, read
 #: from the code (tests/test_setup_flow.py, CudaEngineTable, checks each entry
@@ -496,10 +508,14 @@ CUDA_ENGINES = {
     "kimi": {"object": "backend_cuda.o"},
     "glm53": {"object": "backend_cuda.o"},
     "deepseek_v41": {"object": "backend_cuda.o"},
+    "hy4_flash": {"object": "backend_cuda.o"},
+    "ergo": {"object": "backend_cuda.o"},
     "mimo": {"object": "backend_cuda.o"},
     "inkling": {"object": "backend_cuda_ink.o"},
     "olmoe": {"object": "backend_cuda.o"},
     "laya": {"object": "backend_cuda.o"},
+    # its own kernels: the prompt's indexer and attention on fp8 and f16 tensor cores (sm_89 and newer)
+    "nemochonk": {"object": "nemochonk_cuda.o", "min_compute": 89},
     "gliner_decide": {"object": "backend_cuda.o"},
     "qwen_image": {"object": "backend_cuda.o"},
     "deepseek_v4": {"object": "backend_cuda_dsv4.o", "min_compute": 60,
@@ -591,6 +607,9 @@ def choose_backend(hw, family, tc, requested="auto", exclude=()):
     if requested == "cpu":
         decision["reason"] = "CPU only, as requested"
         return decision
+    if requested == "vulkan" and family.id in NO_VULKAN_ENGINES:
+        raise SetupError(f"--backend vulkan: {family.display_name} has no Vulkan path yet; "
+                         "run with --backend auto (CUDA on an NVIDIA card, else the CPU)")
     cuda_engine = family.id in CUDA_ENGINES and host_os().startswith("linux")
     win_cuda = host_os() == "win32" and family.id in WINDOWS_CUDA_ENGINES
     blocked = None
@@ -646,6 +665,10 @@ def choose_backend(hw, family, tc, requested="auto", exclude=()):
             text += f"; {blocked['fix']} for the CUDA path"
         return text
 
+    if vk and family.id in NO_VULKAN_ENGINES:
+        decision["reason"] = because("the CPU", f"{family.display_name} has no Vulkan path yet, "
+                                                f"so the {vk['name']} is not used: the engine runs on the CPU")
+        return decision
     if (vk and vk.get("type") == "integrated" and requested in ("auto", "cuda")
             and family.id not in VULKAN_IGPU_MEASURED):
         igpu = (f"{vk['name']} is an integrated GPU, which shares the CPU's RAM, "
@@ -666,7 +689,9 @@ def choose_backend(hw, family, tc, requested="auto", exclude=()):
         # run under a Vulkan setup would look like a GPU one (#2846).
         raise SetupError(f"--backend vulkan: no Vulkan device answered{_no_vulkan_detail(nvidia)}; "
                          "run with --backend auto to see what this machine can use")
-    if not vk and not nvidia:
+    if not vk and not nvidia and host_os() == "darwin" and platform.machine() == "arm64" and family.id == "qwen38":
+        decision["reason"] = "Apple GPU, unified memory; COLI_METAL=0 keeps the CPU"
+    elif not vk and not nvidia:
         decision["reason"] = "no GPU found: the engine runs on the CPU"
     elif nvidia and blocked is None and not decision["missing"]:
         # An NVIDIA card with no path to it and nothing to install that would open one:
@@ -739,7 +764,8 @@ def binary_backends(path):
     """The GPU backends the binary was built with: none for a CPU build; a Windows
     release engine can have both (CUDA through coli_cuda.dll, Vulkan)."""
     found = set()
-    if binary_links(path, (b"libcudart", b"coli_cuda.dll", b"libamdhip64")):
+    # libcuda.so.1: the CUDA runtime linked in (CUDA_STATIC=1, a release's engine package) opens the driver by name
+    if binary_links(path, (b"libcudart", b"coli_cuda.dll", b"libamdhip64", b"libcuda.so.1")):
         found.add("cuda")
     if binary_links(path, (b"libvulkan.so", b"vulkan-1.dll", b"libvulkan.1.dylib")):
         found.add("vulkan")
@@ -770,20 +796,20 @@ def prebuilt_runs(family, backend, directory=None):
 RELEASE_VULKAN = ("linux-x86_64.tar.gz", "windows-x86_64.zip")
 #: The engines the release's windows-x86_64-cuda.zip (RELEASE_CUDA_WIN32) carries, built against
 #: coli_cuda.dll (release.yml, the cuda-windows job): every engine of CUDA_ENGINES but
-#: deepseek_v4, whose DLLs are their own (inkling's bf16 matrices come through the DLL's
+#: deepseek_v4, whose DLLs are their own, and nemochonk, whose kernels have no DLL yet (Linux only) (inkling's bf16 matrices come through the DLL's
 #: ink_ops table), and the oldest card its DLL runs on: CUDA_ARCH=portable is SASS for sm_80
 #: and newer plus compute_120 PTX.
-WINDOWS_CUDA_ENGINES = ("glm", "glm53", "qwen36", "qwen38", "kimi", "deepseek_v41", "mimo", "inkling",
+WINDOWS_CUDA_ENGINES = ("glm", "glm53", "qwen36", "qwen38", "kimi", "deepseek_v41", "hy4_flash", "ergo", "mimo", "inkling",
                         "olmoe", "laya", "gliner_decide", "qwen_image")
 WINDOWS_CUDA_FLOOR = 80
 RELEASE_CUDA_WIN32 = "windows-x86_64-cuda.zip"
 #: The engines the package got later, each with the last release whose package lacks it:
 #: v2.1.0's has no glm53.exe (#2541), no qwen38.exe (#2846) and none of deepseek_v41.exe,
-#: mimo.exe, inkling.exe, olmoe.exe, laya.exe and gliner_decide.exe, and v2.2.0's no
-#: qwenimage.exe. With such a release the engine stays on Vulkan.
+#: mimo.exe, inkling.exe, olmoe.exe, laya.exe and gliner_decide.exe, v2.2.0's no
+#: qwenimage.exe and v2.4.0's no ergo.exe. With such a release the engine stays on Vulkan.
 WINDOWS_CUDA_LATER = {"glm53": "2.1.0", "qwen38": "2.1.0", "deepseek_v41": "2.1.0", "mimo": "2.1.0",
                       "inkling": "2.1.0", "olmoe": "2.1.0", "laya": "2.1.0", "gliner_decide": "2.1.0",
-                      "qwen_image": "2.2.0"}
+                      "qwen_image": "2.2.0", "ergo": "2.4.0"}
 
 
 def prebuilt_vulkan(family, tc):
@@ -847,6 +873,11 @@ def make_command(family, backend, tc, make_args=()):
             args.append("VK=1")
         if not any(arg.startswith("CUDA_ARCH=") for arg in make_args):
             args.append(f"CUDA_ARCH={os.environ.get('CUDA_ARCH') or 'native'}")
+    # qwen38 on Apple Silicon: built with its Metal layer (the prompt's matrix products and routed
+    # experts on the GPU, docs/qwen38.md; COLI_METAL=0 at run time keeps the CPU), so that a
+    # refresh keeps it instead of rebuilding a CPU engine over it
+    if family.id == "qwen38" and host_os() == "darwin" and platform.machine() == "arm64" and backend == "cpu":
+        args.append("METAL=1")
     args += list(make_args)
     if host_os() == "win32" and tc.get("msys2"):
         bash = os.path.join(tc["msys2"], "usr", "bin", "bash.exe")
@@ -1235,6 +1266,143 @@ def refresh_configured(cfg, out=print, tc=None):
     return refresh_engine(family, have, tc, engine, out=out, make_args=make_args)
 
 
+def engine_from_package(ui, family, hw, requested):
+    """A terminal bundle's engine (setup_components): the release package for this machine, downloaded and checked;
+    (engine_info, decision) as resolve_with_fallback's."""
+    version = current_version()
+    try:
+        index, base = setup_components.load_index(version)
+        pick = setup_components.choose(index, hw, family, requested, cuda_engines=tuple(CUDA_ENGINES),
+                                       igpu_measured=tuple(VULKAN_IGPU_MEASURED))
+        if pick["entry"] is None:
+            raise SetupError(pick["reason"])
+        ui.say(f"\nEngine: {family.engine_artifact} with {USING[pick['backend']]} ({pick['reason']})")
+        folder = setup_components.pinned_for(pick["entry"], setup_home())
+        if folder:   # `colibri update --rollback` chose it: kept until an update installs another
+            ui.say(f"  the engine package rolled back to: {os.path.basename(folder)}")
+        else:
+            folder = setup_components.install(pick["entry"], base, setup_home(), index.get("version") or version, out=ui.say)
+    except setup_components.ComponentError as error:
+        raise SetupError(str(error))
+    engine = engine_path(folder, family)
+    if not os.path.isfile(engine):
+        raise SetupError(f"the engine package {os.path.basename(folder)} has no {family.engine_artifact} engine")
+    decision = {"backend": pick["backend"], "reason": pick["reason"], "missing": [], "gpu": pick["gpu"],
+                "candidates": list(pick.get("candidates") or [])}
+    info = {"launcher_dir": HERE, "engine": engine, "backend": pick["backend"],
+            "source": f"engine package {os.path.basename(folder)}"}
+    return info, decision
+
+
+#: What measure_backends asks each candidate: two short answers, greedy, the second one timed (the first warms the
+#: expert cache and the GPU's pipelines, as a user's first question does).
+MEASURE_PROMPTS = ("In two sentences, why do rivers bend?", "Name five colours and a fruit of each colour.")
+MEASURE_TOKENS = 64
+MEASURE_LOAD_TIMEOUT = 1800
+#: an answer is timed for this long at most: a slow candidate is read from the tokens it wrote by then (a machine
+#: whose model streams from the disk wrote 64 tokens in five minutes, and each candidate answers twice)
+MEASURE_ANSWER_S = 90
+
+
+def _measure_answer(base, model, prompt, timeout=600, budget=None):
+    """One streamed answer from the server at `base`: its decode tok/s (from the first token to the last), or
+    None. Reasoning and content both count: either is a token the engine wrote. After `budget` seconds the answer
+    is left and the rate read from the tokens so far."""
+    budget = MEASURE_ANSWER_S if budget is None else budget
+    body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "stream": True,
+                       "max_tokens": MEASURE_TOKENS, "temperature": 0,
+                       "stream_options": {"include_usage": True},
+                       "chat_template_kwargs": {"enable_thinking": False}}).encode()
+    request = urllib.request.Request(base + "/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+    first = last = None
+    chunks = 0
+    usage = None
+    started = time.perf_counter()
+    cut = False
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        for raw in response:
+            if time.perf_counter() - started > budget:
+                cut = True
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:") or line == "data: [DONE]":
+                continue
+            try:
+                event = json.loads(line[5:])
+            except ValueError:
+                continue
+            usage = event.get("usage") or usage
+            for choice in event.get("choices") or []:
+                delta = choice.get("delta") or {}
+                if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
+                    now = time.perf_counter()
+                    first = first or now
+                    last = now
+                    chunks += 1
+    tokens = chunks if cut else (usage or {}).get("completion_tokens") or chunks
+    if first is None or last is None or last <= first or tokens < (3 if cut else 8):
+        return None
+    return round((tokens - 1) / (last - first), 2)
+
+
+def measure_backends(ui, cfg, candidates, family, hw, ctx=0):
+    """Each candidate backend started as `coli start` would (same engine, same plan), timed on a short answer
+    after a warm one, and stopped; the run configuration of the fastest, with every speed in "measured".
+    A candidate that does not start or answer is passed over (a Vulkan device lost, a driver too old): what
+    stays is one that ran here."""
+    ui.say(f"\nMeasuring which is faster here: {', '.join(USING[b] for b in candidates)} "
+           "(once, a short answer each)")
+    speeds, best = {}, None
+    for backend in candidates:
+        trial = dict(cfg, backend=backend, env=run_environment(backend, cfg["engine"], family, hw),
+                     args=launcher_args(backend, cfg["model_dir"], cfg["host"], cfg["port"], ctx, family))
+        if backend == "cpu":
+            trial["env"]["COLI_CUDA"] = "0"   # a CUDA engine would put its tier on the card by itself
+        speed, why = None, ""
+        try:
+            start_server(trial, background=True, open_browser=False, out=lambda *_: None, wait=1.0, ui=False)
+            deadline = time.time() + MEASURE_LOAD_TIMEOUT
+            status = server_status(trial)
+            while status["state"] == "loading" and time.time() < deadline:
+                time.sleep(2)
+                status = server_status(trial)
+            if status["state"] != "ready":
+                why = "it did not start" if status["state"] == "stopped" else "it took too long to load"
+            else:
+                shown = "127.0.0.1" if trial["host"] in ("0.0.0.0", "") else trial["host"]
+                base = f"http://{shown}:{trial['port']}"
+                model = status.get("model_id") or "colibri"
+                _measure_answer(base, model, MEASURE_PROMPTS[0])
+                speed = _measure_answer(base, model, MEASURE_PROMPTS[1])
+                if speed is None:
+                    why = "its answer was too short to time"
+        except (OSError, ValueError, SetupError, urllib.error.URLError) as error:
+            why = str(error)
+        finally:
+            stop_server(trial, out=lambda *_: None)
+        speeds[backend] = speed
+        ui.say(f"  {USING[backend]}: " + (f"{speed:g} tok/s" if speed else f"passed over ({why})"))
+        if speed and (best is None or speed > speeds[best]):
+            best = backend
+    if best is None:
+        ui.say("  no candidate answered: keeping the first one (`coli logs` has the server's log)")
+        best = candidates[0]
+        trial_speed = None
+    else:
+        trial_speed = speeds[best]
+        ui.say(f"  using {USING[best]}" + (f", the faster here ({trial_speed:g} tok/s)" if len(candidates) > 1 else ""))
+    chosen = dict(cfg, backend=best, env=run_environment(best, cfg["engine"], family, hw),
+                  args=launcher_args(best, cfg["model_dir"], cfg["host"], cfg["port"], ctx, family),
+                  measured={b: v for b, v in speeds.items()})
+    if best == "cpu":
+        chosen["env"]["COLI_CUDA"] = "0"
+        chosen["gpu"] = None
+    else:
+        chosen["gpu"] = cfg.get("gpu") or ((hw.get("gpu") or {}).get("vulkan") or {}).get("name")
+    return chosen
+
+
 def resolve_with_fallback(ui, family, entry, decision, tc, hw, requested, failed=()):
     """resolve_engine, and when a build fails the next backend that can work
     instead of a stop: CUDA, then Vulkan, then the CPU (choose_backend again,
@@ -1261,7 +1429,7 @@ def resolve_with_fallback(ui, family, entry, decision, tc, hw, requested, failed
             following["reason"] = (f"the {BACKEND_NAME[error.backend]} build failed "
                                    f"(full log: {error.log}): using {USING[following['backend']]}")
             decision = following
-            ui.say(f"\nEngine: {family.engine_artifact} with {decision['backend'].upper()} "
+            ui.say(f"\nEngine: {family.engine_artifact} with {_backend_label(decision)} "
                    f"({decision['reason']})")
             for kind, hint in decision["missing"]:
                 ui.say(f"  to use the GPU through {kind.upper()}, first run:  {hint}")
@@ -1285,8 +1453,11 @@ def urls(host, port):
 
 
 def run_environment(backend, engine, family, hw):
-    """The environment `coli start` adds for the chosen backend."""
+    """The environment `coli start` adds for the chosen backend; COLI_ENGINE_DIR where the engine is not beside the
+    launcher (a terminal bundle's engine package)."""
     env = {}
+    if engine and os.path.dirname(os.path.abspath(engine)) != os.path.abspath(HERE):
+        env["COLI_ENGINE_DIR"] = os.path.dirname(os.path.abspath(engine))
     if backend == "vulkan":
         env["COLI_VULKAN"] = "1"
         shaders = os.path.join(os.path.dirname(engine), "shaders")
@@ -1444,6 +1615,69 @@ def _pid_alive(pid):
         return False
 
 
+def _process_start_time(pid):
+    """When `pid` started, in time.time() seconds; None when it cannot be read."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            k32.GetProcessTimes.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            handle = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                    return None
+                created = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+                return created / 1e7 - 11644473600         # 100 ns ticks since 1601
+            finally:
+                k32.CloseHandle(handle)
+        except (OSError, AttributeError):
+            return None
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            stat = handle.read()
+        with open("/proc/uptime", "rb") as handle:
+            uptime = float(handle.read().split()[0])
+        ticks = int(stat[stat.rindex(b")") + 2:].split()[19])   # field 22, starttime
+        return time.time() - uptime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        if os.path.isdir("/proc/self"):
+            return None
+    try:   # no /proc (macOS, the BSDs): elapsed time as [[DD-]HH:]MM:SS
+        out = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5, stdin=subprocess.DEVNULL).stdout.strip()
+        days, _, clock = out.rpartition("-")
+        seconds = 0
+        for part in clock.split(":"):
+            seconds = seconds * 60 + int(part)
+        return time.time() - seconds - int(days or 0) * 86400
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def pidfile_outlived_its_serve(path, pid):
+    """`pid` started after the pidfile at `path` was written: the serve that wrote it is gone
+    (SIGKILL, OOM) and another process reuses its PID, which `coli stop` must not kill and
+    `coli start` must not take for a running server (#3383). False when a time is unreadable."""
+    started = _process_start_time(pid)
+    try:
+        written = os.path.getmtime(path)
+    except OSError:
+        return False
+    # shortcut: Linux/macOS rebuild the start from the clock now, so a wall clock stepped
+    # forward since the serve started can misread it as stale; coli stop's cmdline scan
+    # still finds such a serve. 2 s covers ps's one-second resolution.
+    return started is not None and started > written + 2
+
+
 def _get_json(url, timeout=2.0, *, require_colibri=False):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -1521,6 +1755,8 @@ def server_status(cfg):
         with open(serve_pidfile(port), encoding="utf-8") as handle:
             pid = int(handle.read().split()[0])
     except (OSError, ValueError, IndexError):
+        pid = None
+    if pid is not None and pidfile_outlived_its_serve(serve_pidfile(port), pid):
         pid = None
     started = _BACKGROUND_STARTS.get(port)
     if pid is None and started is not None and started.poll() is None:
@@ -2294,30 +2530,37 @@ def cmd_setup(a, ui=None):
     elif requested_ctx is not None:
         save_config(dict(resume, status="pending", ctx=ctx))
 
-    tc = toolchain()
+    if setup_components.active():   # a terminal bundle: the release's engine package, nothing built
+        engine_info, decision = engine_from_package(ui, family, hw, requested)
+        failed, tc = [], None
+    else:
+        engine_info, decision, failed, tc = None, None, [], toolchain()
     # A build that failed in the run this one resumes is not tried again; a new
     # choice (another model, --reconfigure, --backend) starts clean.
-    failed = [] if (a.backend or a.no_gpu or picking or not resume) else \
-        [b for b in (resume.get("failed_builds") or []) if b in ("cuda", "vulkan")]
-    decision = choose_backend(hw, family, tc, requested, exclude=tuple(failed))
-    if failed:
+    if engine_info is None:
+        failed = [] if (a.backend or a.no_gpu or picking or not resume) else \
+            [b for b in (resume.get("failed_builds") or []) if b in ("cuda", "vulkan")]
+        decision = choose_backend(hw, family, tc, requested, exclude=tuple(failed))
+    if engine_info is None and failed:
         decision["reason"] = (f"the {BACKEND_NAME[failed[-1]]} build failed in the last run "
                               f"(log: {log_path(build_log_name(failed[-1]))}): "
                               f"using {USING[decision['backend']]}")
-    ui.say(f"\nEngine: {family.engine_artifact} with {decision['backend'].upper()} "
-           f"({decision['reason']})")
-    for kind, hint in decision["missing"]:
-        ui.say(f"  to use the GPU through {kind.upper()}, first run:  {hint}")
-    if decision["missing"] and ui.interactive and decision["backend"] == "cpu":
+    if engine_info is None:
+        ui.say(f"\nEngine: {family.engine_artifact} with {_backend_label(decision)} "
+               f"({decision['reason']})")
+        for kind, hint in decision["missing"]:
+            ui.say(f"  to use the GPU through {kind.upper()}, first run:  {hint}")
+    if engine_info is None and decision["missing"] and ui.interactive and decision["backend"] == "cpu":
         if not ui.confirm("  Continue on the CPU for now (rerun after installing to switch)?", True):
             raise SetupError("stopped so you can install the GPU packages; rerun afterwards")
-    elif decision.get("gpu_unused") and ui.interactive and decision["backend"] == "cpu":
+    elif engine_info is None and decision.get("gpu_unused") and ui.interactive and decision["backend"] == "cpu":
         # nothing to install would change it: ask before the download, not after (#2846)
         if not ui.confirm(f"  Continue with {family.display_name} on the CPU?", True):
             raise SetupError("stopped before the download; `coli setup --reconfigure` "
                              "picks another model")
-    engine_info, decision, failed = resolve_with_fallback(ui, family, entry, decision, tc, hw,
-                                                          requested, failed)
+    if engine_info is None:
+        engine_info, decision, failed = resolve_with_fallback(ui, family, entry, decision, tc, hw,
+                                                              requested, failed)
     if failed:
         current = load_config()
         if current:
@@ -2354,6 +2597,22 @@ def cmd_setup(a, ui=None):
     cfg["nvidia"] = [{"name": card.get("name"), "compute_cap": card.get("compute_cap")}
                      for card in (hw.get("gpu") or {}).get("nvidia") or []]
     cfg["failed_builds"] = failed
+    measured = (resume or {}).get("measured") if (resume or {}).get("engine") == cfg["engine"] and \
+        (resume or {}).get("model_dir") == model_dir else None
+    if decision.get("candidates") and len(decision["candidates"]) > 1 and not getattr(a, "no_measure", False):
+        if measured and all(b in measured for b in decision["candidates"]):
+            fastest = max(decision["candidates"], key=lambda b: measured.get(b) or 0)
+            ui.say(f"\nMeasured before: {', '.join(f'{USING[b]} {measured.get(b) or 0:g} tok/s' for b in decision['candidates'])}; "
+                   f"using {USING[fastest]}")
+            cfg.update(backend=fastest, env=run_environment(fastest, cfg["engine"], family, hw),
+                       args=launcher_args(fastest, model_dir, host, port, ctx, family), measured=measured)
+            if fastest == "cpu":
+                cfg["env"]["COLI_CUDA"] = "0"
+                cfg["gpu"] = None
+            else:
+                cfg["gpu"] = cfg.get("gpu") or ((hw.get("gpu") or {}).get("vulkan") or {}).get("name")
+        else:
+            cfg = measure_backends(ui, cfg, decision["candidates"], family, hw, ctx)
     # the shard folders of a split model: the last run's, unless this environment names others
     split = split_dirs_name(family.id)
     if split and ((resume or {}).get("env") or {}).get(split):
@@ -2503,6 +2762,15 @@ def cmd_status(a):
         if server.get("tokens_per_second"):
             print(f"{'speed':<10}{server['tokens_per_second']} tok/s on the last answer "
                   "(prompt time included)")
+        launched = (load_config() or {}).get("launch") or {}
+        if launched:
+            import launch
+            print(f"{'launch':<10}{launch.plan_line(launched)}")
+            if launched.get("access") in ("lan", "tailscale"):
+                for line in launch.access_lines(load_config(), launched, tunnel=False)[:1]:
+                    print(f"{'access':<10}{line.strip()}")
+            if launched.get("api_key"):
+                print(f"{'key':<10}{launched['api_key'][:14]}...  (colibri key prints it)")
     return 0
 
 

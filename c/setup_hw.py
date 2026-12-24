@@ -185,13 +185,16 @@ def missing_for_prebuilt(cpu):
     return [feature for feature in PREBUILT_X86_NEEDS if feature not in features]
 
 
-#: IsProcessorFeaturePresent codes (winnt.h).
-WINDOWS_PF = {"avx2": 40, "avx512f": 41, "asimd": 43}
+#: IsProcessorFeaturePresent codes (winnt.h); 43 is PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE.
+WINDOWS_PF = {"avx2": 40, "avx512f": 41, "asimddp": 43}
 
 
-def cpu_features_from_windows(is_present):
+def cpu_features_from_windows(is_present, arch=None):
     """`is_present(code) -> bool` is kernel32.IsProcessorFeaturePresent."""
-    return [name for name, code in WINDOWS_PF.items() if is_present(code)]
+    flags = {name for name, code in WINDOWS_PF.items() if is_present(code)}
+    if (arch or "").lower() in ("arm64", "aarch64"):
+        flags.add("asimd")      # NEON is baseline on Arm64 and has no PF_ code of its own
+    return [f for f in CPU_FEATURES_OF_INTEREST if f in flags]
 
 
 def _windows_cpu():
@@ -207,7 +210,8 @@ def _windows_cpu():
         k32 = ctypes.windll.kernel32
         k32.IsProcessorFeaturePresent.argtypes = [ctypes.c_uint]
         k32.IsProcessorFeaturePresent.restype = ctypes.c_int
-        features = cpu_features_from_windows(lambda code: bool(k32.IsProcessorFeaturePresent(code)))
+        features = cpu_features_from_windows(lambda code: bool(k32.IsProcessorFeaturePresent(code)),
+                                             platform.machine())
     except (OSError, AttributeError):
         pass
     return {"name": name, "features": features}
@@ -970,6 +974,10 @@ def format_report(report):
     threads = cpu.get("logical_cores")
     core_text = f"{cores} cores ({threads} threads)" if cores and threads and cores != threads \
         else f"{threads or cores or '?'} cores"
+    apple = osi.get("platform") == "darwin" and osi.get("machine") in ("arm64", "aarch64")
+    if apple and cores and threads and cores != threads:
+        # Apple Silicon has no SMT: physical_cpu_count() gives the performance cores, the threads' count
+        core_text = f"{threads} cores ({cores} performance)"
     features = ", ".join(f.upper() for f in cpu.get("features", []) if f in
                          ("avx2", "avx_vnni", "avx512f", "avx512_vnni", "avx512_bf16", "asimddp", "sve"))
     lines.append(f"  CPU     {cpu.get('name') or cpu.get('arch') or '?'}, {core_text}"
@@ -1002,7 +1010,9 @@ def format_report(report):
             lines.append(f"          driver manifest: {gpu['vulkan_icd']}")
         shown = True
     for card in gpu.get("nvidia", []):
-        lines.append(f"  GPU     {card['name']} (NVIDIA, {fmt_gb(card.get('total_bytes'))} VRAM"
+        # a card with no memory of its own reports none (a GB10: nvidia-smi says [N/A]): it shares the RAM
+        memory = f"{fmt_gb(card.get('total_bytes'))} VRAM" if card.get("total_bytes") else "shares RAM"
+        lines.append(f"  GPU     {card['name']} (NVIDIA, {memory}"
                      + (f", compute {card['compute_cap']}" if card.get("compute_cap") else "")
                      + (f", driver {card['driver']}" if card.get("driver") else "") + ")")
         shown = True
@@ -1014,6 +1024,9 @@ def format_report(report):
             lines.append(f"  GPU     {names} (no Vulkan driver answered; the engine will use the CPU)")
         elif cpu_only:
             lines.append(f"  GPU     none usable (Vulkan sees only {cpu_only[0]['name']}, a CPU rasterizer)")
+        elif apple:
+            lines.append(f"  GPU     {(cpu.get('name') or 'Apple')} GPU (Metal, unified memory: qwen38 runs on it, "
+                         "the other engines on the CPU)")
         else:
             lines.append("  GPU     none found (the engine runs on the CPU)")
     system = osi.get("pretty_name") or osi.get("platform")

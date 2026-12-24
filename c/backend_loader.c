@@ -69,6 +69,7 @@ typedef int            (*fn_available_device_count)(void);
 typedef int            (*fn_device_at)(int index);
 typedef int            (*fn_mem_info)(int device, size_t *free_bytes, size_t *total_bytes);
 typedef int            (*fn_device_integrated)(int device);
+typedef int            (*fn_device_ats)(int device);
 typedef void           (*fn_stats)(int device, size_t *tensor_count, size_t *tensor_bytes);
 typedef void           (*fn_group_stats)(uint64_t *calls, uint64_t *experts, uint64_t *rows,
                                          double *h2d_ms, double *kernel_ms, double *d2h_ms);
@@ -104,11 +105,15 @@ typedef int            (*fn_dn_set_state)(ColiCudaDn *d, const float *ring, cons
 typedef int            (*fn_dn_get_state)(ColiCudaDn *d, float *ring, float *rec);
 typedef int            (*fn_dn_step)(ColiCudaDn *d, ColiCudaTensor *proj, ColiCudaTensor *projz, ColiCudaTensor *outp, const float *x, float *out, const float *egh, const float *beta);
 typedef int            (*fn_tensor_overwrite)(ColiCudaTensor *tensor, const void *weights, const float *scales);
+typedef void           (*fn_ragged_forget)(ColiCudaTensor *kv_b, const void *key, int from_pos);
 typedef int            (*fn_host_register)(void *p, size_t bytes);
 typedef void           (*fn_host_unregister)(void *p);
 typedef int            (*fn_planar_rows)(int device, int D, int I);
 typedef int            (*fn_block_elems)(int fmt);
 typedef int            (*fn_tensor_upload_at)(ColiCudaTensor **tensor, void *dev, size_t cap, const void *weights, int fmt, int I, int O, int device);
+typedef int            (*fn_tensor_upload_g_at)(ColiCudaTensor **tensor, void *dev, size_t cap, const void *weights, const float *scales,
+                                                int fmt, int I, int O, int device, int gs);
+typedef int            (*fn_upload_g_at_ok)(void);
 typedef const ColiCudaChainOps *(*fn_chain_ops)(void);
 typedef const CuTierOps *(*fn_tier_ops)(void);
 typedef const ColiInkCudaOps *(*fn_ink_ops)(void);
@@ -116,6 +121,7 @@ typedef int            (*fn_e8_set_grid)(const void *grid);
 typedef int            (*fn_tensor_upload_rows)(ColiCudaTensor **tensor, const void *weights, int fmt, int I, int O, int device, int row0, int n);
 typedef int            (*fn_fp8_set_lut)(const float *lut);
 typedef int            (*fn_vision_attention)(int device, float *out, const float *qkv, int n, int heads, int D, float scale);
+typedef int            (*fn_hy4_attention)(int device, float *ctx, const float *q, int S, const float *new_rows, const int *new_slots, int nw, const int *idx, const int *offs, const void *w_dev, float *kv_dev, const float *sinks_dev, int H, int Q, int R, int V, int K, float scale);
 typedef int            (*fn_vision_linear)(int device, float *y, const float *x, const float *w, int S, int I, int O);
 typedef int            (*fn_vision_blocks)(int device, float *x, int n, int heads, int D, int inter, float eps,
                                            const float *cos_t, const float *sin_t, const ColiCudaVisBlock *blocks, int count);
@@ -134,6 +140,7 @@ typedef size_t         (*fn_tensor_bytes)(const ColiCudaTensor *tensor);
 typedef size_t         (*fn_tensor_vram)(const ColiCudaTensor *tensor);
 typedef size_t         (*fn_alloc_footprint)(size_t bytes);
 typedef int            (*fn_tensor_device)(const ColiCudaTensor *tensor);
+typedef int            (*fn_tensor_dev)(const ColiCudaTensor *tensor, const void **w, const float **sc, int *gs);
 
 /* --- #111 GPU resident pipeline additions (matched to backend_cuda.h) --- */
 
@@ -193,6 +200,7 @@ static struct {
     fn_device_at       device_at;
     fn_mem_info        mem_info;
     fn_device_integrated device_integrated;
+    fn_device_ats device_ats;
     fn_stats           stats;
     fn_group_stats     group_stats;
     fn_group_stats_device group_stats_device;
@@ -206,9 +214,13 @@ static struct {
     fn_tensor_upload_g tensor_upload_g;
     fn_dn_create dn_create; fn_dn_free dn_free; fn_dn_set_state dn_set_state; fn_dn_get_state dn_get_state; fn_dn_step dn_step;   /* optional: gated delta layer on the device */
     fn_tensor_overwrite tensor_overwrite;   /* optional: DLLs before it leave it NULL */
+    fn_ragged_forget ragged_forget;         /* optional: DLLs before it leave it NULL */
     fn_host_register host_register; fn_host_unregister host_unregister; fn_planar_rows planar_rows;   /* optional: the tier's RAM staged for a prompt chunk */
     fn_block_elems block_elems;   /* optional: a GGUF's block formats on the device */
     fn_tensor_upload_at tensor_upload_at;   /* optional: a block-format tensor in an arena's slot */
+    fn_tensor_upload_g_at tensor_upload_g_at;   /* optional: an int4 tensor with group scales in an arena's slot */
+    fn_tensor_dev tensor_dev;   /* optional: a resident tensor's device copy (an engine's own table for the chain's cc_moe) */
+    fn_upload_g_at_ok upload_g_at_ok;
     fn_chain_ops chain_ops;                 /* optional: the dense chain (cuda_chain.h); NULL = none */
     fn_tier_ops tier_ops;                   /* optional: the routed-expert tier (cu_tier_ops.h); NULL = none */
     fn_ink_ops ink_ops;                     /* optional: inkling's bf16 matrices (backend_cuda_ink.h); NULL = none */
@@ -218,6 +230,7 @@ static struct {
     fn_matmul          matmul;
     fn_matmul_mxfp4    matmul_mxfp4;
     fn_vision_attention vision_attention;
+    fn_hy4_attention hy4_attention;   /* optional: Hy4-Flash's decode attention on the card */
     fn_vision_linear vision_linear;
     fn_vision_blocks vision_blocks;
     fn_expert_mxfp4    expert_mxfp4;
@@ -1457,6 +1470,7 @@ static int coli_cuda_load(void){
      * "not integrated" (0), so the RAM-budget correction simply doesn't apply
      * rather than taking the whole GPU backend down over one missing symbol. */
     RESOLVE_OPT(device_integrated, fn_device_integrated)
+    RESOLVE_OPT(device_ats, fn_device_ats)
     RESOLVE_OPT(ledger_label, fn_ledger_label)
     RESOLVE_OPT(ledger_step, fn_ledger_step)
     RESOLVE(stats,          fn_stats)
@@ -1476,11 +1490,15 @@ static int coli_cuda_load(void){
     RESOLVE_OPT(dn_get_state, fn_dn_get_state)
     RESOLVE_OPT(dn_step, fn_dn_step)
     RESOLVE_OPT(tensor_overwrite, fn_tensor_overwrite)
+    RESOLVE_OPT(ragged_forget, fn_ragged_forget)
     RESOLVE_OPT(host_register, fn_host_register)
     RESOLVE_OPT(host_unregister, fn_host_unregister)
     RESOLVE_OPT(planar_rows, fn_planar_rows)
     RESOLVE_OPT(block_elems, fn_block_elems)
     RESOLVE_OPT(tensor_upload_at, fn_tensor_upload_at)
+    RESOLVE_OPT(tensor_upload_g_at, fn_tensor_upload_g_at)
+    RESOLVE_OPT(upload_g_at_ok, fn_upload_g_at_ok)
+    RESOLVE_OPT(tensor_dev, fn_tensor_dev)
     RESOLVE_OPT(chain_ops, fn_chain_ops)
     RESOLVE_OPT(tier_ops, fn_tier_ops)
     RESOLVE_OPT(ink_ops, fn_ink_ops)
@@ -1493,6 +1511,7 @@ static int coli_cuda_load(void){
     RESOLVE_OPT(matmul_mxfp4,   fn_matmul_mxfp4)
     RESOLVE_OPT(tensor_upload_rows, fn_tensor_upload_rows)
     RESOLVE_OPT(vision_attention, fn_vision_attention)
+    RESOLVE_OPT(hy4_attention, fn_hy4_attention)
     RESOLVE_OPT(vision_linear, fn_vision_linear)
     RESOLVE_OPT(vision_blocks, fn_vision_blocks)
     RESOLVE_OPT(expert_mxfp4,   fn_expert_mxfp4)
@@ -1618,6 +1637,11 @@ int coli_cuda_device_integrated(int device){
     return g_cuda.device_integrated(device);
 }
 
+int coli_cuda_device_ats(int device){
+    if(!g_cuda.available || !g_cuda.device_ats) return 0;
+    return g_cuda.device_ats(device);
+}
+
 void coli_cuda_stats(int device, size_t *tensor_count, size_t *tensor_bytes){
     if(!g_cuda.available){ if(tensor_count)*tensor_count=0; if(tensor_bytes)*tensor_bytes=0; return; }
     g_cuda.stats(device, tensor_count, tensor_bytes);
@@ -1719,6 +1743,11 @@ int coli_cuda_tensor_overwrite(ColiCudaTensor *tensor, const void *weights, cons
     return g_cuda.tensor_overwrite(tensor, weights, scales);
 }
 
+void coli_cuda_ragged_forget(ColiCudaTensor *kv_b, const void *key, int from_pos){
+    if(!g_cuda.available || !g_cuda.ragged_forget) return;
+    g_cuda.ragged_forget(kv_b, key, from_pos);
+}
+
 int coli_cuda_host_register(void *p, size_t bytes){
     if(!g_cuda.available || !g_cuda.host_register) return 0;   /* older DLL: the host's step for those experts */
     return g_cuda.host_register(p, bytes);
@@ -1732,6 +1761,11 @@ int coli_cuda_planar_rows(int device, int D, int I){
 int coli_cuda_tensor_upload_at(ColiCudaTensor **tensor, void *dev, size_t cap, const void *weights, int fmt, int I, int O, int device){
     return g_cuda.available && g_cuda.tensor_upload_at ? g_cuda.tensor_upload_at(tensor, dev, cap, weights, fmt, I, O, device) : 0;
 }
+int coli_cuda_tensor_upload_g_at(ColiCudaTensor **tensor, void *dev, size_t cap, const void *weights, const float *scales,
+                                 int fmt, int I, int O, int device, int gs){
+    return g_cuda.available && g_cuda.tensor_upload_g_at ? g_cuda.tensor_upload_g_at(tensor, dev, cap, weights, scales, fmt, I, O, device, gs) : 0;
+}
+int coli_cuda_upload_g_at_ok(void){ return g_cuda.available && g_cuda.upload_g_at_ok && g_cuda.tensor_upload_g_at ? g_cuda.upload_g_at_ok() : 0; }
 int coli_cuda_block_elems(int fmt){
     if(!coli_cuda_load()) return 0;   /* asked before any device: the engine decides where a GGUF runs */
     return g_cuda.block_elems ? g_cuda.block_elems(fmt) : 0;   /* older DLL: no block formats */
@@ -1791,6 +1825,13 @@ int coli_cuda_vision_attention(int device, float *out, const float *qkv, int n, 
     return g_cuda.vision_attention(device, out, qkv, n, heads, D, scale);
 }
 
+int coli_cuda_hy4_attention(int device, float *ctx, const float *q, int S, const float *new_rows,
+                            const int *new_slots, int nw, const int *idx, const int *offs, const void *w_dev,
+                            float *kv_dev, const float *sinks_dev, int H, int Q, int R, int V, int K, float scale){
+    if(!g_cuda.available || !g_cuda.hy4_attention) return 0;   /* an older backend: the CPU's */
+    return g_cuda.hy4_attention(device, ctx, q, S, new_rows, new_slots, nw, idx, offs, w_dev, kv_dev, sinks_dev, H, Q, R, V, K, scale);
+}
+
 int coli_cuda_vision_linear(int device, float *y, const float *x, const float *w, int S, int I, int O){
     if(!g_cuda.available || !g_cuda.vision_linear) return 0;   /* an older backend: the CPU's */
     return g_cuda.vision_linear(device, y, x, w, S, I, O);
@@ -1845,6 +1886,10 @@ size_t coli_cuda_alloc_footprint(size_t bytes){
 int coli_cuda_tensor_device(const ColiCudaTensor *tensor){
     if(!g_cuda.available) return -1;
     return g_cuda.tensor_device(tensor);
+}
+int coli_cuda_tensor_dev(const ColiCudaTensor *tensor, const void **w, const float **sc, int *gs){
+    /* an older DLL: none, and the engine keeps its routed experts on the host (glm53's MTP head) */
+    return g_cuda.available && g_cuda.tensor_dev ? g_cuda.tensor_dev(tensor, w, sc, gs) : 0;
 }
 
 /* ---- #111 pipeline wrappers ---- */

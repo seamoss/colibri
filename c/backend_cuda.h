@@ -116,6 +116,7 @@ COLI_CUDA_DLLEXPORT int coli_cuda_device_count(void);
 COLI_CUDA_DLLEXPORT int coli_cuda_device_at(int index);
 COLI_CUDA_DLLEXPORT int coli_cuda_mem_info(int device, size_t *free_bytes, size_t *total_bytes);
 COLI_CUDA_DLLEXPORT int coli_cuda_device_integrated(int device);
+COLI_CUDA_DLLEXPORT int coli_cuda_device_ats(int device);
 /* device < 0 returns aggregate statistics for all configured devices. */
 COLI_CUDA_DLLEXPORT void coli_cuda_stats(int device, size_t *tensor_count, size_t *tensor_bytes);
 COLI_CUDA_DLLEXPORT void coli_cuda_group_stats(uint64_t *calls, uint64_t *experts, uint64_t *rows,
@@ -193,6 +194,9 @@ COLI_CUDA_DLLEXPORT int coli_cuda_block_elems(int fmt);
  * arena's slot, at least O rows of the file's row padded to words), its rows uploaded from
  * weights; coli_cuda_tensor_free leaves the memory. No cudaMalloc, so none of its rounding
  * (a 576 KiB matrix took 1 MiB) and none of its synchronisation. Optional in the DLL loader. */
+COLI_CUDA_DLLEXPORT int coli_cuda_tensor_upload_g_at(ColiCudaTensor **tensor, void *dev, size_t cap, const void *weights,
+                                                      const float *scales, int fmt, int I, int O, int device, int gs);
+COLI_CUDA_DLLEXPORT int coli_cuda_upload_g_at_ok(void);
 COLI_CUDA_DLLEXPORT int coli_cuda_tensor_upload_at(ColiCudaTensor **tensor, void *dev, size_t cap, const void *weights,
                                                    int fmt, int I, int O, int device);
 #ifdef COLI_ANS
@@ -253,6 +257,20 @@ COLI_CUDA_DLLEXPORT int coli_cuda_matmul(ColiCudaTensor **tensor,
  * to the CPU. Optional in the DLL loader. */
 COLI_CUDA_DLLEXPORT int coli_cuda_vision_attention(int device, float *out, const float *qkv,
                                                    int n, int heads, int D, float scale);
+
+/* Hy4-Flash's attention for S rows (hy4_flash.c), absorbed MLA with a learnable sink per head over
+ * chosen rows of a KV cache on the card. w_dev bf16 [H][Q+V][K]: per head Q rows taking the latent
+ * to q's nope part, then V rows taking the attended latent to the head's output. kv_dev f32
+ * [rows][K+R] ([latent | rope]); sinks_dev f32 [H]. The nw rows new_rows (host [nw][K+R]) are
+ * written to kv_dev rows new_slots first. q host [S][H][Q+R], RoPE applied; row s attends the
+ * kv_dev rows idx[offs[s] .. offs[s+1]), 1 to 4096 of them; ctx host [S][H][V]. 1, or 0 (ctx
+ * untouched) leaving it to the CPU, whose cache then no longer matches the card's. K up to 1024.
+ * Optional in the DLL loader. */
+COLI_CUDA_DLLEXPORT int coli_cuda_hy4_attention(int device, float *ctx, const float *q, int S,
+                                                const float *new_rows, const int *new_slots, int nw,
+                                                const int *idx, const int *offs, const void *w_dev,
+                                                float *kv_dev, const float *sinks_dev, int H, int Q, int R,
+                                                int V, int K, float scale);
 
 /* A vision tower's matrix (the Qwen family's, qwen38_vision.h): y [S][O] = x [S][I] w^T, w [O][I], all
  * float32, the chain's tiled f32 GEMM (TF32 in three parts on sm_80 and later, f32's precision within a
@@ -344,12 +362,16 @@ COLI_CUDA_DLLEXPORT int coli_cuda_attention_project_ragged(ColiCudaTensor *kv_b,
         float *out,const float *q,const void *const *keys,
         const float *const *latent,const float *const *rope,
         const int *lengths,int S,int H,int Q,int R,int V,int K,int max_t,float attention_scale);
+COLI_CUDA_DLLEXPORT void coli_cuda_ragged_forget(ColiCudaTensor *kv_b,const void *key,int from_pos);
 
 COLI_CUDA_DLLEXPORT void coli_cuda_tensor_free(ColiCudaTensor *tensor);
 COLI_CUDA_DLLEXPORT size_t coli_cuda_tensor_bytes(const ColiCudaTensor *tensor);
 COLI_CUDA_DLLEXPORT size_t coli_cuda_alloc_footprint(size_t bytes);
 COLI_CUDA_DLLEXPORT size_t coli_cuda_tensor_vram(const ColiCudaTensor *tensor);
 COLI_CUDA_DLLEXPORT int coli_cuda_tensor_device(const ColiCudaTensor *tensor);
+/* a resident tensor's device copy, its scales and their group size: an engine's own table of routed experts for the
+ * dense chain's cc_moe (glm53_cuchain.h's MTP head). 1, or 0 for none */
+COLI_CUDA_DLLEXPORT int coli_cuda_tensor_dev(const ColiCudaTensor *tensor, const void **w, const float **sc, int *gs);
 
 /* Replace a resident tensor's contents without reallocating its device slot. */
 COLI_CUDA_DLLEXPORT int coli_cuda_tensor_update(ColiCudaTensor *tensor,

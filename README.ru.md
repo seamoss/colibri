@@ -178,6 +178,9 @@ Starting colibri
 | Qwen3.8-27B (плотная): текст и изображения | 56 GB, 51 GB после конвертации | 20 GB в int4, 30 GB в int8 | Vulkan | 3.45 tok/s в int4, 2.1 в int8 (сервер CPU на 16 потоков) |
 | **GLM-5.3-Flash** (321B): зрение и инструменты | 328 GB, сконвертированы шард за шардом в 195 GB | 25 GB | CUDA, Vulkan | около 20 s на токен на прогретом, 44 s на холодном (6 ядер, 25 GB, обычный диск) |
 | **DeepSeek V4.1 Flash** (552B): зрение и инструменты, без конвертации, но с разовой подготовкой | 510 GB | около 18 GB плюс кэш экспертов (пик 24.8 GB при 8 на слой) | Vulkan | 0.21-0.24 tok/s (сервер CPU на 16 потоков, который держит 68% экспертов) |
+| **Hy4-Flash** | 220B-A12B | LatentMoE + Gated-MLA/DSA + SWA + iHC + Engram (hy4_flash, int4g64 / GGUF) |
+| **Ergo** | 1.1T-A55B | GQA, sliding window + global NoPE layers, relu² MoE with per-expert norms (ergo, the MXFP4 release as it is / GGUF, CPU and CUDA) |
+| **NemoChonk-Nano** | 95B-A7B | Gated DeltaProduct + DSA attention, latent MoE with a shortcut expert, MTP head, contexts to 1M (nemochonk, int4g64 / MXFP4 experts, CPU and CUDA) |
 
 <a id="from-a-gguf"></a>
 

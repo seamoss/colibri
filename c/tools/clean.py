@@ -44,7 +44,10 @@ FILES = [
     "deepseek_v4", "deepseek_v4.exe", "deepseek_v4.cflags", "deepseek_v4.cudaflags",
     "deepseek_v4.ldflags",
     "deepseek_v41", "deepseek_v41.exe",
+    "hy4_flash", "hy4_flash.exe",
+    "ergo", "ergo.exe",
     "mimo", "mimo.exe",
+    "nemochonk", "nemochonk.exe", "libnemochonk_gpu.so", "nemochonk_hip.dll",
     "qwenimage", "qwenimage.exe",
     "laya", "laya.exe",
     "gliner_decide", "gliner_decide.exe",
@@ -81,7 +84,7 @@ FILES = [
 # tools/ for the ctypes library; build/segment/ and build/ownership/ go as
 # whole directories below.
 ARTIFACT_GLOBS = ["tests/test_*", "tests/bench_*", "tests/fuzz_*",
-                  "tests/*_probe*", "tests/xdna_fake_helper*", "COLI_V4_UNIT_*.o",
+                  "tests/*_probe*", "tests/xdna_fake_helper*", "tests/nc_mma_check_*", "COLI_V4_UNIT_*.o",
                   "*.d", "tests/*.d", "tools/*.d",
                   # helper objects the tests link (#1741), one unit per command
                   "tests/*.o"]
@@ -90,7 +93,8 @@ KEEP_EXT = (".c", ".h", ".cc", ".cpp", ".cu", ".mm", ".py", ".txt", ".json",
 # Directories to remove. build/segment/ holds only build output (the
 # segment-library objects, their .d and the archive); an object left there
 # without its .d would be a built target whose headers are untracked (#1741).
-DIRS = ["tests/__pycache__", "build/ownership", "build/segment"]
+# omp_spin/ holds the Windows gcc builds' OpenMP runtime archive (Makefile, OMP_SPIN_LIB).
+DIRS = ["tests/__pycache__", "build/ownership", "build/segment", "omp_spin"]
 
 def clean():
     """Remove everything above, relative to the current directory."""

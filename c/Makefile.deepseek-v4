@@ -154,7 +154,7 @@ endif
 # backend_cuda_dsv4.cu is compiled by nvcc and linked straight into the
 # engine, so the dsv4_cuda_* symbols are the real ones. Defaults to the
 # GENERIC kernels (CUDA_ARCH=native|portable|portable-pre-ampere|sm_XX;
-# portable covers sm_80+, portable-pre-ampere adds sm_61/sm_75 and needs NO_TC=1
+# portable covers sm_80+, portable-pre-ampere adds sm_61/sm_70/sm_75 and needs NO_TC=1
 # and CUDA <= 12.9);
 # DEEPGEMM=1 adds the sm_120a DeepGEMM tensor-core paths and needs the
 # patched sm120 DeepGEMM checkout at DEEPGEMM_HOME (see
@@ -187,7 +187,7 @@ V4_CUDA_GENCODE = -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,c
                   -gencode arch=compute_89,code=sm_89 -gencode arch=compute_90,code=sm_90 \
                   -gencode arch=compute_120,code=sm_120 -gencode arch=compute_120,code=compute_120
 else ifeq ($(CUDA_ARCH),portable-pre-ampere)
-# Adds Pascal (sm_61) and Turing (sm_75) to the portable set. The generic
+# Adds Pascal (sm_61), Volta (sm_70) and Turing (sm_75) to the portable set. The generic
 # kernels do not need Ampere: bf16 appears only as storage (every use is
 # __bfloat162float / __float2bfloat16, and the compute is fp32), and fp8 is
 # weights are decoded through the 256-entry constant lookup table the engine
@@ -195,7 +195,7 @@ else ifeq ($(CUDA_ARCH),portable-pre-ampere)
 # kernels in the generic build (fp8_sim64, fp8_sim64_dynamic) do call
 # __nv_cvt_float_to_fp8, but cuda_fp8.h resolves that to native cvt PTX only
 # at __CUDA_ARCH__ >= 890 and to its own software path below, so it builds
-# and runs on older silicon. All of it compiles for sm_61/sm_75 unchanged.
+# and runs on older silicon. All of it compiles for sm_61/sm_70/sm_75 unchanged.
 #
 # Requires NO_TC=1: the DSV4_CUDA_TC path calls cuBLASLt block-scaling APIs
 # (CUBLASLT_MATMUL_DESC_A_SCALE_MODE and friends) that need CUDA >= 12.8, and
@@ -215,9 +215,16 @@ else ifeq ($(CUDA_ARCH),portable-pre-ampere)
 # NO_TC=1 companion exists to stay below, so including it would make this
 # preset unbuildable by the toolkits its users are most likely to have. The
 # trailing compute_90 PTX keeps newer cards working through driver JIT.
-V4_CUDA_GENCODE = -gencode arch=compute_61,code=sm_61 -gencode arch=compute_75,code=sm_75 \
+V4_CUDA_GENCODE = -gencode arch=compute_61,code=sm_61 -gencode arch=compute_70,code=sm_70 \
+                  -gencode arch=compute_75,code=sm_75 \
                   -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 \
                   -gencode arch=compute_89,code=sm_89 -gencode arch=compute_90,code=sm_90 \
+                  -gencode arch=compute_90,code=compute_90
+else ifeq ($(CUDA_ARCH),portable-arm)
+# The aarch64 release's set (the Makefile's portable-arm): GH200 (sm_90), GB200 (sm_100), Jetson Thor (sm_110), the
+# GB10 of a DGX Spark (sm_121) and a compute_90 PTX; CUDA >= 13.0
+V4_CUDA_GENCODE = -gencode arch=compute_90,code=sm_90 -gencode arch=compute_100,code=sm_100 \
+                  -gencode arch=compute_110,code=sm_110 -gencode arch=compute_121,code=sm_121 \
                   -gencode arch=compute_90,code=compute_90
 else
 V4_CUDA_GENCODE = -arch=$(CUDA_ARCH)
@@ -237,8 +244,12 @@ V4_WIN_EXTRA_OBJS += backend_cuda_dsv4.o
 # driver package (and WSL2's /usr/lib/wsl/lib) ships libcuda.so.1 but often no
 # libcuda.so dev symlink. rpath so the binary finds the toolkit's libcudart /
 # libcublasLt without an ld.so.conf entry.
-LDFLAGS += -L$(CUDA_HOME)/lib64 -L$(CUDA_HOME)/lib64/stubs -Wl,-rpath,$(CUDA_HOME)/lib64 \
-           -lcudart -lcuda -lcublasLt -lstdc++
+# CUDA_STATIC=1 (a release's engine package, tools/release_components.py): the CUDA runtime linked in, with NO_TC=1
+# no cuBLASLt either, so the engine needs only the driver's libcuda.
+CUDA_STATIC ?= 0
+V4_CUDART = $(if $(filter 1,$(CUDA_STATIC)),-lcudart_static -ldl -lrt -lpthread,-Wl,-rpath,$(CUDA_HOME)/lib64 -lcudart)
+V4_CUBLASLT = $(if $(filter 1,$(NO_TC)),,-lcublasLt)
+LDFLAGS += -L$(CUDA_HOME)/lib64 -L$(CUDA_HOME)/lib64/stubs $(V4_CUDART) -lcuda $(V4_CUBLASLT) -lstdc++
 endif
 endif
 
@@ -282,7 +293,8 @@ endif
 V4_CUT_OBJS ?=
 ifneq ($(strip $(V4_CUT_OBJS)),)
 CFLAGS += -DCOLI_CUDA
-LDFLAGS += -lcublas
+# CUDA_STATIC=1: no cuBLAS (the tier calls none; a release's package needs only the driver)
+LDFLAGS += $(if $(filter 1,$(CUDA_STATIC)),,-lcublas)
 endif
 VK ?= 0
 GLSLC ?= glslc
@@ -306,6 +318,15 @@ V4_VK_SPV += shaders/chain_norm.spv shaders/chain_rope.spv shaders/chain_attn.sp
 	shaders/chain_qsa.spv shaders/chain_ple.spv shaders/chain_gemv.spv \
 	shaders/chain_mla.spv shaders/chain_hgemv.spv shaders/chain_dsa.spv \
 	shaders/chain_kda.spv shaders/chain_mhc.spv shaders/chain_dsv4.spv
+endif
+
+# METAL=1 without VK=1 (macOS): the dense chain on Metal, the parent Makefile's objects (vk_metal.o and the tier's,
+# qwen36_metal.o: CHAIN_METAL_OBJ), passed by its deepseek-v4 target as V4_METAL_OBJS; COLI_VULKAN=1 turns it on.
+V4_METAL_OBJS ?=
+ifneq ($(strip $(V4_METAL_OBJS)),)
+CFLAGS += -DCOLI_VULKAN
+LDFLAGS += -framework Metal -framework Foundation -framework Accelerate -lc++
+V4_VK_OBJ += $(V4_METAL_OBJS)
 endif
 
 include Makefile.deepseek-v4.units
@@ -454,7 +475,7 @@ backend_loader_dsv4.o: backend_loader_dsv4.c backend_cuda_dsv4.h $(V4_FLAGS_STAM
 	$(CC) $(CFLAGS) $(V4_DEPFLAGS) -c backend_loader_dsv4.c -o $@
 
 # Linux/macOS CUDA=1: the tier compiled straight into the engine.
-backend_cuda_dsv4.o: backend_cuda_dsv4.cu backend_cuda_dsv4.h backend_cuda_dsv4_quant.cuh ledger_map.h $(V4_DEEPGEMM_DEP) \
+backend_cuda_dsv4.o: backend_cuda_dsv4.cu backend_cuda_dsv4.h cuda_uma.h backend_cuda_dsv4_quant.cuh ledger_map.h $(V4_DEEPGEMM_DEP) \
 	$(V4_CUDA_FLAGS_STAMP)
 ifneq ($(NO_TC),1)
 	@release=$$("$(NVCC)" --version | sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p'); \
