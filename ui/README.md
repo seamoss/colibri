@@ -83,6 +83,14 @@ who can reach the proxy may use the key.
 
 ## The Models page
 
+A search looks in three places: our catalog, the models on Hugging Face already converted to
+colibri's own format (the tag `colibri`, which `library_name: colibri` in a model card sets), and the
+GGUFs colibri reads. The converted ones are uploaded by anyone and not tested here: the page says
+which have an engine, by the model type in their `config.json`, and **Details** reads the size and what
+fits from the shards' headers before anything is downloaded. A download takes every file from one
+commit, skips code and pickled weights (`*.py`, `*.bin`, `*.pt`), and goes to `<owner>-<name>` in the
+models folder.
+
 Everything on it is read on the machine that runs it: the CPU, the RAM, the GPUs and the free
 disk from colibri's own probe (the one `coli setup` uses), the RAM bandwidth (numpy, when it is
 there) and the SSD's random direct reads (Linux) measured there; "Measure again" repeats both
